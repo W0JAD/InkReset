@@ -18,7 +18,7 @@ from inkreset import backend as be
 from inkreset import icons
 
 APP_NAME = "InkReset"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # --- Paleta ---------------------------------------------------------------
 BG = "#0f1420"
@@ -122,6 +122,86 @@ class DeviceTile(ctk.CTkFrame):
                        border_color=ACCENT if on else BORDER)
 
 
+class RestartGuide(ctk.CTkToplevel):
+    """Okno z instrukcją wyłączenia i włączenia drukarki po resecie."""
+
+    STEPS = [
+        ("Wyłącz drukarkę", "Naciśnij przycisk zasilania ⏻ na drukarce i poczekaj, aż zgaśnie.\n"
+                            "Nie wyciągaj kabla zasilania, gdy drukarka pracuje."),
+        ("Odczekaj 10 sekund", "Drukarka zapisze zmiany i całkowicie się wyłączy."),
+        ("Włącz drukarkę", "Naciśnij ⏻ ponownie. Uruchamianie trwa ok. 30-60 s -\n"
+                           "drukarka może przy tym chwilę pracować głowicą."),
+        ("Sprawdź liczniki", "Kliknij przycisk poniżej. Drukarkę USB program wykryje\n"
+                             "i odczyta sam, gdy tylko się włączy."),
+    ]
+
+    def __init__(self, app: "App", title: str, note: str = ""):
+        super().__init__(app, fg_color=BG)
+        self.app = app
+        self.title(title)
+        self.geometry("520x560")
+        self.resizable(False, False)
+        self.transient(app)
+        ctk.CTkLabel(self, text="✓  " + title, font=(FONT, 18, "bold"), text_color=OK,
+                     anchor="w").pack(fill="x", padx=24, pady=(22, 2))
+        ctk.CTkLabel(self, text="Aby drukarka zaczęła działać, uruchom ją ponownie:",
+                     font=(FONT, 13), text_color=MUTED, anchor="w").pack(fill="x", padx=24)
+        self.num_lbls = []
+        for i, (head, sub) in enumerate(self.STEPS, start=1):
+            row = ctk.CTkFrame(self, fg_color=CARD, corner_radius=12, border_width=1,
+                               border_color=BORDER)
+            row.pack(fill="x", padx=24, pady=(10 if i == 1 else 6, 0))
+            num = ctk.CTkLabel(row, text=str(i), width=34, height=34, corner_radius=17,
+                               fg_color=ACCENT, text_color="white", font=(FONT, 14, "bold"))
+            num.pack(side="left", padx=12, pady=10)
+            self.num_lbls.append(num)
+            col = ctk.CTkFrame(row, fg_color="transparent")
+            col.pack(side="left", fill="x", expand=True, pady=8)
+            ctk.CTkLabel(col, text=head, font=(FONT, 13, "bold"), text_color=TEXT,
+                         anchor="w").pack(fill="x")
+            ctk.CTkLabel(col, text=sub, font=(FONT, 11), text_color=MUTED, anchor="w",
+                         justify="left").pack(fill="x")
+        if note:
+            ctk.CTkLabel(self, text=note, font=(FONT, 11), text_color=WARN, justify="left",
+                         anchor="w", wraplength=470).pack(fill="x", padx=24, pady=(12, 0))
+        btns = ctk.CTkFrame(self, fg_color="transparent")
+        btns.pack(side="bottom", fill="x", padx=24, pady=20)
+        self.check_btn = app._btn(btns, "Sprawdź liczniki", self.check, height=40)
+        self.check_btn.pack(side="left", fill="x", expand=True)
+        app._btn(btns, "Zamknij", self.destroy, secondary=True, height=40,
+                 width=110).pack(side="left", padx=(10, 0))
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.after(150, self._grab)
+
+    def _grab(self):
+        try:
+            self.grab_set()
+            self.lift()
+            self.focus_force()
+        except Exception:
+            pass
+
+    def mark(self, step: int):
+        """Zaznacz kroki do `step` jako wykonane."""
+        for i, lbl in enumerate(self.num_lbls, start=1):
+            if i <= step:
+                lbl.configure(text="✓", fg_color=OK)
+
+    def check(self):
+        self.destroy()
+        self.app.on_read()
+
+    def destroy(self):
+        if getattr(self.app, "guide", None) is self:
+            self.app.guide = None
+            self.app.awaiting_restart = None
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        super().destroy()
+
+
 class App(ctk.CTk):
     def __init__(self, demo: bool = False, autoscan: bool = True):
         super().__init__(fg_color=BG)
@@ -149,6 +229,9 @@ class App(ctk.CTk):
         self.events: queue.Queue = queue.Queue()   # wątki -> okno
         self.scan_gen = 0                         # unieważnia stare wyniki wykrywania
         self.net_scanning = False
+        self.last_key: str | None = None          # ostatnio wybrana drukarka
+        self.awaiting_restart: str | None = None  # czekamy, aż ta drukarka się uruchomi
+        self.guide: RestartGuide | None = None
         self._stop = threading.Event()
 
         self._build()
@@ -294,8 +377,11 @@ class App(ctk.CTk):
         self.ink_box.pack(fill="x", padx=12, pady=(8, 8))
         self._empty(self.ink_box, "—")
 
+        ctk.CTkLabel(tab, text="ⓘ  Po resecie wyłącz drukarkę, odczekaj 10 s i włącz ją ponownie.",
+                     font=(FONT, 11), text_color=MUTED, anchor="w").pack(
+            side="bottom", fill="x", padx=14, pady=(0, 8))
         actions = ctk.CTkFrame(tab, fg_color="transparent")
-        actions.pack(side="bottom", fill="x", padx=12, pady=(0, 8))
+        actions.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
         self.reset_btn = self._btn(actions, "Resetuj liczniki", self.on_reset, danger=True, height=44)
         self.reset_btn.pack(side="left", fill="x", expand=True)
         self.temp_btn = self._btn(actions, "Reset tymczasowy", self.on_temp_reset,
@@ -323,7 +409,7 @@ class App(ctk.CTk):
             self.svc_btns.append(b)
 
         self.queue_row = ctk.CTkFrame(tab, fg_color="transparent")
-        ctk.CTkLabel(self.queue_row, text="Kolejka wydruku Windows (dla USB):", font=(FONT, 12),
+        ctk.CTkLabel(self.queue_row, text="Zapasowo - kolejka Windows:", font=(FONT, 12),
                      text_color=MUTED).pack(side="left")
         self.queue_box = ctk.CTkComboBox(self.queue_row, variable=self.queue_var, values=[""],
                                          height=30, font=(FONT, 12), fg_color=CARD_2,
@@ -569,13 +655,32 @@ class App(ctk.CTk):
         if new:
             self.log(f"Wykryto: {dev.name} ({dev.where})" +
                      ("" if dev.model else " - model spoza bazy"), "ok" if dev.model else "warn")
-        if self.selected is None and dev.model:
+        if dev.key == self.awaiting_restart:
+            self.log("Drukarka ponownie włączona - za chwilę odczytam liczniki…", "ok")
+            if self.guide:
+                self.guide.mark(3)
+            self.awaiting_restart = None
+            self.selected = None
+            self.select_device(dev)
+
+            def auto_read():
+                if self.guide:
+                    self.guide.destroy()
+                self.on_read()
+            self.after(8000, auto_read)   # chwila na dokończenie startu drukarki
+            return
+        if self.selected is None and (dev.key == self.last_key or (dev.model and self.last_key is None)):
             self.select_device(dev)
 
     def _remove_device(self, key):
         dev = self.devices.pop(key, None)
         if dev:
-            self.log(f"Odłączono: {dev.name}", "warn")
+            if key == self.awaiting_restart:
+                self.log(f"Drukarka {dev.name} wyłączona. Odczekaj 10 s i włącz ją ponownie.", "ok")
+                if self.guide:
+                    self.guide.mark(1)
+            else:
+                self.log(f"Odłączono: {dev.name}", "warn")
             if self.selected == key:
                 self.selected = None
                 self._reset_backend()
@@ -600,6 +705,7 @@ class App(ctk.CTk):
             return
         if self.selected != dev.key:
             self.selected = dev.key
+            self.last_key = dev.key
             self._reset_backend()
             self.model.set(dev.model or "")
             self._clear_results()
@@ -737,9 +843,11 @@ class App(ctk.CTk):
         if not messagebox.askyesno(
             "Potwierdź reset",
             "Liczniki zużytego tuszu zostaną wyzerowane.\n\n"
-            "Pamiętaj: po resecie wymień lub wyczyść pochłaniacz tuszu "
-            "(waste ink pad) albo podłącz zewnętrzny pojemnik - inaczej tusz "
-            "może wyciec z drukarki.\n\nKontynuować?",
+            "Po resecie trzeba będzie WYŁĄCZYĆ drukarkę, odczekać 10 sekund "
+            "i WŁĄCZYĆ ją ponownie - program poprowadzi Cię krok po kroku.\n\n"
+            "Pamiętaj: wymień lub wyczyść pochłaniacz tuszu (waste ink pad) albo "
+            "podłącz zewnętrzny pojemnik - inaczej tusz może wyciec z drukarki.\n\n"
+            "Kontynuować?",
             icon="warning", parent=self,
         ):
             return
@@ -747,11 +855,9 @@ class App(ctk.CTk):
         def ok(cells):
             for c in cells:
                 self.log("  " + c)
-            self.log("Liczniki wyzerowane. Wyłącz drukarkę na ok. 10 s i włącz ponownie.", "ok")
-            messagebox.showinfo(APP_NAME, "Reset zakończony pomyślnie.\n\n"
-                                "Wyłącz drukarkę, odczekaj 10 sekund i włącz ją ponownie.",
-                                parent=self)
-            self.after(300, self.on_read)
+            self.log("Liczniki wyzerowane. Teraz WYŁĄCZ drukarkę, odczekaj 10 s i WŁĄCZ ją ponownie.", "ok")
+            self.show_restart_guide("Liczniki wyzerowane",
+                                    "Pamiętaj o wymianie lub wyczyszczeniu pochłaniacza tuszu.")
         self.run_bg("Zerowanie liczników", lambda b: b.reset(), ok)
 
     def on_temp_reset(self):
@@ -763,15 +869,28 @@ class App(ctk.CTk):
             return
 
         def ok(_r):
-            self.log("Reset tymczasowy przyjęty przez drukarkę. Uruchom ją ponownie.", "ok")
-            self.after(300, self.on_read)
+            self.log("Reset tymczasowy przyjęty. Teraz WYŁĄCZ drukarkę, odczekaj 10 s i WŁĄCZ ją ponownie.", "ok")
+            self.show_restart_guide("Reset tymczasowy przyjęty",
+                                    "Reset tymczasowy działa przez ograniczony czas lub liczbę wydruków.")
         self.run_bg("Reset tymczasowy", lambda b: b.temporary_reset(), ok, need_model=False)
+
+    def show_restart_guide(self, title: str, note: str = ""):
+        self._reset_backend()     # zwolnij połączenie - drukarka zaraz się wyłączy
+        dev = self.devices.get(self.selected or "")
+        self.awaiting_restart = dev.key if dev and dev.transport == "usb" else None
+        if self.guide:
+            self.guide.destroy()
+        self.guide = RestartGuide(self, title, note)
+        if self.demo.get() and self.awaiting_restart:
+            # symulacja: drukarka znika z USB, a po chwili wraca
+            self.after(2500, lambda k=dev.key: self._remove_device(k))
+            self.after(5000, lambda d=dev: self._add_device(d))
 
     # =============================================================== serwis
     def on_nozzle(self):
         self.run_bg("Wysyłanie testu dysz", lambda b: b.nozzle_check(),
-                    lambda _r: self.log("Test dysz wysłany. Sprawdź wydruk - przerwy w liniach "
-                                        "oznaczają zatkane dysze.", "ok"), need_model=False)
+                    lambda via: self.log(f"Test dysz wysłany ({via}). Sprawdź wydruk - przerwy w "
+                                         "liniach oznaczają zatkane dysze.", "ok"), need_model=False)
 
     def on_clean(self, power: bool):
         if power and not messagebox.askyesno(
@@ -782,12 +901,14 @@ class App(ctk.CTk):
             return
         name = "Czyszczenie intensywne" if power else "Czyszczenie głowicy"
         self.run_bg(name, lambda b: b.head_cleaning(0, power),
-                    lambda _r: self.log(f"{name} uruchomione. Poczekaj, aż drukarka skończy "
-                                        "(ok. 1-2 min), potem zrób test dysz.", "ok"), need_model=False)
+                    lambda via: self.log(f"{name} uruchomione ({via}). Poczekaj, aż drukarka "
+                                         "skończy (ok. 1-2 min), potem zrób test dysz.", "ok"),
+                    need_model=False)
 
     def on_color_test(self):
         self.run_bg("Wysyłanie wzoru testowego", lambda b: b.color_test(),
-                    lambda _r: self.log("Wzór testowy kolorów wysłany.", "ok"), need_model=False)
+                    lambda via: self.log(f"Wzór testowy kolorów wysłany ({via}).", "ok"),
+                    need_model=False)
 
     def on_poweroff(self):
         label = self.poweroff.get()
@@ -890,6 +1011,7 @@ def selftest(out_path: str) -> int:
     def window():
         app = App(demo=True, autoscan=False)
         app.update()
+        RestartGuide(app, "test").update()
         app._quit()
         return "utworzone"
     check("okno", window)

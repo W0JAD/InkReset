@@ -437,34 +437,72 @@ class Backend:
         return len(ok)
 
     # -- wydruki konserwacyjne -------------------------------------------
-    def _send_job(self, data: bytes, label: str) -> None:
+    def _send_job(self, data: bytes, label: str) -> str:
+        """Wyślij zadanie ESC/P2 do drukarki. Zwraca opis użytej drogi."""
         d = self.device
         if d.transport == "net":
             from pyprintlpr import LprClient
+            errors = []
+            for port in ("LPR", 9100):        # LPR (515), potem RAW (9100)
+                try:
+                    with LprClient(d.ip, port=port, label=label, timeout=60) as lpr:
+                        lpr.send(data)
+                    return f"sieć ({'LPR' if port == 'LPR' else 'RAW 9100'})"
+                except Exception as exc:
+                    errors.append(f"{port}: {exc}")
+            raise PrinterError("Nie udało się wysłać zadania przez sieć - " + "; ".join(errors))
+
+        errors = []
+        with IO_LOCK:
+            # Nasze połączenie serwisowe (D4) blokuje kanał wydruku - zwolnij je.
+            self.close()
+            # 1) bezpośrednio do urządzenia USB
             try:
-                with LprClient(d.ip, port="LPR", label=label, timeout=60) as lpr:
-                    lpr.send(data)
+                self._usb_write(data)
+                return "USB (bezpośrednio)"
             except Exception as exc:
-                raise PrinterError(f"Nie udało się wysłać zadania do drukarki: {exc}") from exc
-            return
-        # USB: przez kolejkę wydruku Windows w trybie RAW
-        if sys.platform != "win32":
-            raise PrinterError("Wydruki serwisowe przez USB działają tylko w Windows.")
-        if not self.queue:
-            raise PrinterError("Wybierz kolejkę drukarki Windows w zakładce „Serwis”.")
+                log.warning("USB direct write: %s", exc)
+                errors.append(f"USB: {exc}")
+        # 2) przez kolejkę wydruku Windows (sterownik Epson)
+        if sys.platform == "win32":
+            q = self.queue or best_queue(windows_print_queues(), self.model)
+            if q:
+                try:
+                    self._spool(q, data, label)
+                    return f"kolejka Windows „{q}”"
+                except Exception as exc:
+                    errors.append(f"kolejka „{q}”: {exc}")
+            else:
+                errors.append("brak kolejki drukarki Epson w Windows")
+        raise PrinterError("Nie udało się wysłać zadania do drukarki. " + " | ".join(errors) +
+                           ". Sprawdź, czy drukarka jest włączona i nic na niej nie drukuje.")
+
+    def _usb_write(self, data: bytes) -> None:
+        from epson_usb.backends import open_transport
+        d = self.device
+        t = open_transport(d.usb_path or None, backend=d.usb_backend or None)
         try:
-            import win32print
-            h = win32print.OpenPrinter(self.queue)
-            try:
-                win32print.StartDocPrinter(h, 1, (f"InkReset - {label}", None, "RAW"))
-                win32print.StartPagePrinter(h)
-                win32print.WritePrinter(h, data)
-                win32print.EndPagePrinter(h)
-                win32print.EndDocPrinter(h)
-            finally:
-                win32print.ClosePrinter(h)
-        except Exception as exc:
-            raise PrinterError(f"Błąd kolejki wydruku „{self.queue}”: {exc}") from exc
+            view, sent = memoryview(data), 0
+            while sent < len(data):
+                n = t.write(bytes(view[sent:sent + 4096]), timeout_ms=15000)
+                if not n:
+                    raise PrinterError("drukarka nie przyjmuje danych")
+                sent += n
+        finally:
+            t.close()
+
+    @staticmethod
+    def _spool(queue_name: str, data: bytes, label: str) -> None:
+        import win32print
+        h = win32print.OpenPrinter(queue_name)
+        try:
+            win32print.StartDocPrinter(h, 1, (f"InkReset - {label}", None, "RAW"))
+            win32print.StartPagePrinter(h)
+            win32print.WritePrinter(h, data)
+            win32print.EndPagePrinter(h)
+            win32print.EndDocPrinter(h)
+        finally:
+            win32print.ClosePrinter(h)
 
     def _escp2(self):
         try:
@@ -473,17 +511,17 @@ class Backend:
             raise PrinterError(f"Brak modułu ESC/P2: {exc}") from exc
         return EpsonEscp2()
 
-    def nozzle_check(self) -> None:
-        self._send_job(self._escp2().check_nozzles(type=0), "Test dysz")
+    def nozzle_check(self) -> str:
+        return self._send_job(self._escp2().check_nozzles(type=0), "Test dysz")
 
-    def head_cleaning(self, group: int = 0, power: bool = False) -> None:
+    def head_cleaning(self, group: int = 0, power: bool = False) -> str:
         data = self._escp2().clean_nozzles(group, power_clean=power)
         if not data:
             raise PrinterError("Nieprawidłowa grupa dysz.")
-        self._send_job(data, "Czyszczenie intensywne" if power else "Czyszczenie głowicy")
+        return self._send_job(data, "Czyszczenie intensywne" if power else "Czyszczenie głowicy")
 
-    def color_test(self) -> None:
-        self._send_job(self._escp2().test_color_pattern(), "Wzór testowy kolorów")
+    def color_test(self) -> str:
+        return self._send_job(self._escp2().test_color_pattern(), "Wzór testowy kolorów")
 
 
 # --------------------------------------------------------------------------
@@ -544,6 +582,7 @@ class DemoBackend(Backend):
 
     def _send_job(self, data, label):
         log.info("demo: %s (%d B)", label, len(data))
+        return "USB (demo)" if self.device.transport == "usb" else "sieć (demo)"
 
     def _escp2(self):
         class _Fake:
