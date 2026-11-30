@@ -14,12 +14,16 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - name: Wersja programu
+        run: |
+          $v = (Select-String -Path inkreset/app.py -Pattern 'VERSION = "(.+)"').Matches[0].Groups[1].Value
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Program (folder) + instalator
         run: |
           pyinstaller --noconfirm --clean InkReset.spec
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\InkReset.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VERSION installer\InkReset.iss
 
       - name: Wersja przenośna (jeden plik)
         env:
@@ -57,11 +61,11 @@ jobs:
       - name: Publikacja w Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: InkReset 1.1.0
+          tag_name: v${{ env.VERSION }}
+          name: InkReset ${{ env.VERSION }}
           make_latest: true
           body: |
-            **InkReset-Setup-1.1.0.exe** – instalator (zalecany).
+            **InkReset-Setup-${{ env.VERSION }}.exe** – instalator (zalecany).
             **InkReset-portable.exe** – wersja przenośna, bez instalacji.
 
             Przy pierwszym uruchomieniu Windows może pokazać „System Windows ochronił ten komputer” –

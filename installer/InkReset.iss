@@ -3,7 +3,9 @@
 ; Najpierw zbuduj program: pyinstaller InkReset.spec  (powstaje dist\InkReset\)
 
 #define AppName "InkReset"
-#define AppVersion "1.1.0"
+#ifndef AppVersion
+  #define AppVersion "1.2.0"
+#endif
 #define AppPublisher "InkReset"
 #define AppExe "InkReset.exe"
 

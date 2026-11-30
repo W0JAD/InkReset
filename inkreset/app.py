@@ -18,7 +18,7 @@ from inkreset import backend as be
 from inkreset import icons
 
 APP_NAME = "InkReset"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 # --- Paleta ---------------------------------------------------------------
 BG = "#0f1420"
@@ -104,12 +104,16 @@ class DeviceTile(ctk.CTkFrame):
         ctk.CTkLabel(txt, text=name, font=(FONT, 13, "bold"), text_color=TEXT,
                      anchor="w").pack(fill="x")
         sub = dev.where + "  •  "
-        sub_ok = f"obsługiwana ({dev.model})" if dev.model else "model spoza bazy"
+        if be.is_unverified(dev.model):
+            sub_ok, sub_col = f"jak {be.RELATED_MODELS[dev.model]} (niezweryfikowane)", WARN
+        elif dev.model:
+            sub_ok, sub_col = f"obsługiwana ({dev.model})", OK
+        else:
+            sub_ok, sub_col = "model spoza bazy", WARN
         row = ctk.CTkFrame(txt, fg_color="transparent")
         row.pack(fill="x")
         ctk.CTkLabel(row, text=sub, font=(FONT, 11), text_color=MUTED).pack(side="left")
-        ctk.CTkLabel(row, text=sub_ok, font=(FONT, 11),
-                     text_color=OK if dev.model else WARN).pack(side="left")
+        ctk.CTkLabel(row, text=sub_ok, font=(FONT, 11), text_color=sub_col).pack(side="left")
         for w in (self, badge, txt, row, *txt.winfo_children(), *row.winfo_children()):
             w.bind("<Button-1>", lambda _e: on_click(dev))
 
@@ -600,6 +604,12 @@ class App(ctk.CTk):
             self.model.set(dev.model or "")
             self._clear_results()
             self.log(f"Wybrano: {dev.name} ({dev.where})")
+            if be.is_unverified(dev.model):
+                self.log(f"{dev.model}: model pokrewny {be.RELATED_MODELS[dev.model]} - "
+                         "niezweryfikowany. Najpierw „Odczytaj stan”.", "warn")
+            elif not dev.model:
+                self.log("Model spoza bazy: odczyt i reset liczników są niedostępne. "
+                         "Działa „Reset tymczasowy” i wydruki serwisowe.", "warn")
         for k, t in self.tiles.items():
             t.select(k == self.selected)
         img = icons.printer_image(icons.kind_of(dev.name, dev.model), dev.transport,
@@ -709,6 +719,21 @@ class App(ctk.CTk):
             ctk.CTkLabel(col, text=f"{name}\n{level}%", font=(FONT, 11), text_color=MUTED).pack()
 
     def on_reset(self):
+        model = self.model.get().strip()
+        if be.is_unverified(model) and not messagebox.askyesno(
+            "Model niezweryfikowany",
+            f"{model} nie jest potwierdzony w bazie. Program użyje kluczy i adresów "
+            f"modelu {be.RELATED_MODELS[model]} - programy serwisowe Epsona obsługują "
+            "oba modele razem, ale nikt jeszcze nie sprawdził tego w InkReset.\n\n"
+            "Zabezpieczenia:\n"
+            "• najpierw program sprawdzi, czy klucz odczytu pasuje (inaczej przerwie),\n"
+            "• zrobi kopię EEPROM w Dokumenty\\InkReset\\kopie,\n"
+            "• każdy zapis jest sprawdzany ponownym odczytem.\n\n"
+            "Upewnij się, że „Odczytaj stan” pokazał sensowne wartości liczników.\n"
+            "Kontynuować na własną odpowiedzialność?",
+            icon="warning", parent=self,
+        ):
+            return
         if not messagebox.askyesno(
             "Potwierdź reset",
             "Liczniki zużytego tuszu zostaną wyzerowane.\n\n"
@@ -740,7 +765,7 @@ class App(ctk.CTk):
         def ok(_r):
             self.log("Reset tymczasowy przyjęty przez drukarkę. Uruchom ją ponownie.", "ok")
             self.after(300, self.on_read)
-        self.run_bg("Reset tymczasowy", lambda b: b.temporary_reset(), ok)
+        self.run_bg("Reset tymczasowy", lambda b: b.temporary_reset(), ok, need_model=False)
 
     # =============================================================== serwis
     def on_nozzle(self):
@@ -836,6 +861,17 @@ def selftest(out_path: str) -> int:
 
     check("baza modeli", lambda: f"{len(be.known_models())} modeli")
     check("dopasowanie modelu", lambda: be.match_model("EPSON L3150 Series"))
+
+    def related():
+        m = be.match_model("EPSON XP-243 245 247 Series")
+        epc = be._lib()
+        p, base = epc.EpsonPrinter(model=m), epc.EpsonPrinter(model="XP-342")
+        same = all(p.parm.get(k) == base.parm.get(k)
+                   for k in ("read_key", "write_key", "main_waste", "raw_waste_reset"))
+        if m != "XP-243" or not same:
+            raise RuntimeError(f"model={m}, zgodny z XP-342={same}")
+        return f"{m} -> XP-342"
+    check("model pokrewny XP-24x", related)
     def usb():
         if be.usb_available():
             return "dostępne"

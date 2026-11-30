@@ -51,6 +51,22 @@ STAT_NAMES = {
 }
 
 
+#: Modele spoza bazy epson_print_conf, które serwisowe programy Epsona obsługują
+#: razem z modelem z bazy (ta sama rodzina, ten sam program serwisowy). Używają
+#: kluczy i adresów modelu bazowego, ale NIE są potwierdzone na sprzęcie, więc
+#: interfejs oznacza je jako niezweryfikowane i wymusza kopię EEPROM przed zapisem.
+RELATED_MODELS = {
+    "XP-243": "XP-342", "XP-245": "XP-342", "XP-247": "XP-342",
+    "XP-442": "XP-342", "XP-445": "XP-342",
+}
+
+BACKUP_DIR = os.path.join(os.path.expanduser("~"), "Documents", "InkReset", "kopie")
+
+
+def is_unverified(model: Optional[str]) -> bool:
+    return bool(model) and model in RELATED_MODELS
+
+
 class PrinterError(Exception):
     """Błąd zrozumiały dla użytkownika."""
 
@@ -83,12 +99,26 @@ class PrinterInfo:
     inks: list = field(default_factory=list)    # (kolor, procent)
 
 
+_registered = False
+
+
 def _lib():
+    global _registered
     try:
         import epson_print_conf as epc
     except Exception as exc:  # brak zależności
         raise PrinterError(f"Nie można załadować biblioteki drukarek: {exc}") from exc
+    if not _registered:
+        conf = epc.EpsonPrinter.PRINTER_CONFIG
+        for name, base in RELATED_MODELS.items():
+            if name not in conf:
+                conf[name] = {"same-as": base}
+        _registered = True
     return epc
+
+
+def is_epson(name: str) -> bool:
+    return "EPSON" in (name or "").upper()
 
 
 def known_models() -> list[str]:
@@ -174,8 +204,8 @@ def scan_network(subnet_hint: str = "") -> list[Device]:
     found = PrinterScanner().get_all_printers(subnet_hint)
     out = []
     for p in found:
-        if not p.get("name"):
-            continue
+        if not p.get("name") or not is_epson(p["name"]):
+            continue   # pomijamy urządzenia innych firm (Brother, Kyocera, HP...)
         out.append(Device("net", name=p["name"], model=match_model(p["name"]), ip=p["ip"]))
     return out
 
@@ -191,6 +221,8 @@ def probe_ip(ip: str) -> Device:
             raise PrinterError(f"Brak odpowiedzi z {ip} ({exc}).") from exc
     if not name:
         raise PrinterError(f"Pod adresem {ip} nie odpowiada drukarka Epson.")
+    if not is_epson(name):
+        raise PrinterError(f"Pod adresem {ip} jest „{name}” - to nie drukarka Epson.")
     return Device("net", name=name, model=match_model(name), ip=ip)
 
 
@@ -241,21 +273,21 @@ class Backend:
         self.queue = queue          # kolejka Windows dla wydruków przez USB
         self._printer = None
 
+    def _open(self, model: Optional[str]):
+        epc = _lib()
+        d = self.device
+        if d.transport == "usb":
+            cls = epc.enable_usb_transport()
+            return cls(model=model, device=d.usb_path or None, backend=d.usb_backend or None)
+        if not d.ip:
+            raise PrinterError("Podaj adres IP drukarki.")
+        return epc.EpsonPrinter(model=model, hostname=d.ip, timeout=3, retries=1)
+
     def _get(self):
         if not self.model:
             raise PrinterError("Wybierz model drukarki.")
         if self._printer is None:
-            epc = _lib()
-            d = self.device
-            if d.transport == "usb":
-                cls = epc.enable_usb_transport()
-                self._printer = cls(model=self.model, device=d.usb_path or None,
-                                    backend=d.usb_backend or None)
-            else:
-                if not d.ip:
-                    raise PrinterError("Podaj adres IP drukarki.")
-                self._printer = epc.EpsonPrinter(model=self.model, hostname=d.ip,
-                                                 timeout=3, retries=1)
+            self._printer = self._open(self.model)
             if not self._printer.parm:
                 raise PrinterError(f"Model {self.model} nie jest obsługiwany.")
         return self._printer
@@ -288,9 +320,28 @@ class Backend:
         info.waste = waste
         return info
 
+    def auto_backup(self) -> str:
+        """Kopia EEPROM przed zapisem, w Dokumenty/InkReset/kopie."""
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = os.path.join(BACKUP_DIR, f"eeprom_{self.model}_{stamp}.json")
+        self.backup_eeprom(path)
+        return path
+
     @_timeout_guard
     def reset(self) -> list[str]:
         p = self._get()
+        if is_unverified(self.model):
+            levels = p.get_waste_ink_levels()
+            if not levels or any(not 0 <= v <= 250 for v in levels.values()):
+                raise PrinterError(
+                    f"Klucze modelu {RELATED_MODELS[self.model]} nie pasują do tej drukarki "
+                    f"(odczyt liczników: {levels}). Reset przerwany - nic nie zostało zapisane.")
+        try:
+            backup = self.auto_backup()
+        except PrinterError as exc:
+            raise PrinterError(f"Nie udało się zrobić kopii EEPROM przed resetem - "
+                               f"reset przerwany dla bezpieczeństwa. ({exc})") from exc
         report: list = []
         ok = p.reset_waste_ink_levels(report=report)
         if ok is None:
@@ -300,7 +351,8 @@ class Backend:
                 "Drukarka odrzuciła zapis albo nie potwierdziła zmian. "
                 "Możliwy zablokowany firmware - spróbuj przez USB lub resetu tymczasowego."
             )
-        return [
+        lines = [f"kopia EEPROM przed resetem: {backup}"]
+        return lines + [
             f"adres 0x{oid:X}: {'?' if prev is None else f'0x{prev:02X}'} -> 0x{val:02X}"
             + ("" if changed else " (bez zmian)")
             for oid, prev, val, changed in report
@@ -308,7 +360,14 @@ class Backend:
 
     @_timeout_guard
     def temporary_reset(self) -> None:
-        if not self._get().temporary_reset_waste():
+        # komenda "rw" potrzebuje tylko numeru seryjnego - działa też dla modeli spoza bazy
+        p = self._get() if self.model else self._open(None)
+        try:
+            ok = p.temporary_reset_waste()
+        finally:
+            if p is not self._printer and hasattr(p, "close"):
+                p.close()
+        if not ok:
             raise PrinterError("Drukarka nie potwierdziła resetu tymczasowego.")
 
     # -- informacje serwisowe --------------------------------------------
@@ -433,6 +492,7 @@ class Backend:
 DEMO_DEVICES = [
     Device("usb", name="EPSON L3150 Series", model="L3150", usb_path="demo-usb-1", usb_backend="demo"),
     Device("net", name="EPSON XP-205 207 Series", model="XP-205", ip="192.168.1.50"),
+    Device("usb", name="EPSON XP-243 245 247 Series", model="XP-243", usb_path="demo-usb-2", usb_backend="demo"),
     Device("net", name="EPSON ET-2850 Series", model=None, ip="192.168.1.77"),
 ]
 

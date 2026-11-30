@@ -28,7 +28,7 @@ if not exist "%ISCC%" (
 "%ISCC%" installer\InkReset.iss || goto :err
 
 echo.
-echo Gotowe:  dist\InkReset-Setup-1.1.0.exe
+echo Gotowe:  dist\InkReset-Setup-1.2.0.exe
 pause
 exit /b 0
 :err
