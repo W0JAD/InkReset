@@ -1,0 +1,30 @@
+name: Build InkReset
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Program (folder) + instalator
+        run: |
+          pyinstaller --noconfirm --clean InkReset.spec
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\InkReset.iss
+      - name: Wersja przenośna (jeden plik)
+        env:
+          INKRESET_ONEFILE: "1"
+        run: pyinstaller --noconfirm --clean --distpath dist\portable InkReset.spec
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InkReset-Setup
+          path: dist/InkReset-Setup-*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InkReset-portable
+          path: dist/portable/InkReset.exe

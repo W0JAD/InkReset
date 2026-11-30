@@ -1,0 +1,16 @@
+# Informacje o wersji wyświetlane we Właściwościach pliku InkReset.exe
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(1, 1, 0, 0), prodvers=(1, 1, 0, 0), mask=0x3f, flags=0x0,
+                    OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('041504B0', [
+      StringStruct('CompanyName', 'InkReset'),
+      StringStruct('FileDescription', 'InkReset - serwis drukarek Epson'),
+      StringStruct('FileVersion', '1.1.0'),
+      StringStruct('InternalName', 'InkReset'),
+      StringStruct('OriginalFilename', 'InkReset.exe'),
+      StringStruct('ProductName', 'InkReset'),
+      StringStruct('ProductVersion', '1.1.0')])]),
+    VarFileInfo([VarStruct('Translation', [0x0415, 1200])])
+  ]
+)

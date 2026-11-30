@@ -1,0 +1,20 @@
+﻿InkReset - serwis i reset liczników tuszu drukarek Epson
+
+Program pozwala:
+ • automatycznie wykryć drukarki Epson podłączone przez USB i w sieci,
+ • odczytać i wyzerować liczniki zużytego tuszu (waste ink counter),
+ • wykonać test dysz, czyszczenie głowicy i wydruk testowy,
+ • odczytać informacje serwisowe i zrobić kopię pamięci EEPROM.
+
+WAŻNE - przeczytaj przed użyciem:
+
+1. Po zresetowaniu liczników wymień lub wyczyść pochłaniacz tuszu
+   (waste ink pad) albo podłącz zewnętrzny pojemnik. Inaczej zużyty
+   tusz może wyciec z drukarki.
+
+2. Przed resetem warto zapisać kopię EEPROM (zakładka „Serwis”).
+
+3. Program zapisuje dane do pamięci drukarki. Używasz go na własną
+   odpowiedzialność.
+
+Program korzysta z biblioteki epson_print_conf (licencja EUPL-1.2).

@@ -1,0 +1,11 @@
+customtkinter>=5.2.2
+pillow>=10
+pyyaml
+pysnmp>=7.1.20
+pysnmp_sync_adapter>=1.1.0
+pyprintlpr>=1.1.1
+epson_escp2>=1.0.4
+epson-usb>=0.1.2
+pyusb>=1.2
+pyinstaller>=6.10
+pywin32; sys_platform == "win32"
