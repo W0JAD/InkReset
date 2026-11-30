@@ -86,3 +86,111 @@ def printer_image(kind: str = "cart", link: str = "usb", size: int = 56,
         d.ellipse(R(43.7, 49.2, 46.3, 51.8), fill="white")
 
     return im.resize((size, size), Image.LANCZOS)
+
+
+# ---------------------------------------------------------------------------
+#  Grafiki interfejsu: logo, wskaźniki kołowe, ikony funkcji
+# ---------------------------------------------------------------------------
+def _hex(c: str):
+    c = c.lstrip("#")
+    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+@lru_cache(maxsize=8)
+def logo_image(size: int = 44) -> Image.Image:
+    """Logo: zaokrąglony kwadrat z gradientem i kroplą."""
+    S = size * SS
+    grad = Image.new("RGBA", (S, S))
+    gd = ImageDraw.Draw(grad)
+    a, b = _hex("#4f8cff"), _hex("#8b5cf6")
+    for i in range(2 * S):   # gradient po przekątnej
+        t = i / (2 * S - 1)
+        col = tuple(int(x + (y - x) * t) for x, y in zip(a, b)) + (255,)
+        gd.line([(i, 0), (0, i)], fill=col, width=2)
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, S - 1, S - 1], radius=int(S * 0.28), fill=255)
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    im.paste(grad, (0, 0), mask)
+    d = ImageDraw.Draw(im)
+    u = S / 44
+    d.polygon([(22 * u, 9 * u), (13.5 * u, 23 * u), (30.5 * u, 23 * u)], fill="white")
+    d.ellipse([13.5 * u, 16 * u, 30.5 * u, 34 * u], fill="white")
+    d.ellipse([17.5 * u, 24 * u, 20.5 * u, 29 * u], fill=(255, 255, 255, 0))
+    d.ellipse([17.2 * u, 23.5 * u, 20.8 * u, 29.5 * u], fill="#6d7dff")
+    return im.resize((size, size), Image.LANCZOS)
+
+
+@lru_cache(maxsize=64)
+def gauge_image(pct: float, color: str, size: int = 150, track: str = "#232c40",
+                thickness: float = 0.10) -> Image.Image:
+    """Pierścieniowy wskaźnik 0-100 % (łuk 270°, od dołu-lewej)."""
+    S = size * SS
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    w = int(S * thickness)
+    box = [SS, SS, S - SS, S - SS]          # PIL rysuje grubość łuku do środka
+    start, sweep = 135, 270
+    d.arc(box, start, start + sweep, fill=track, width=w)
+    p = max(0.0, min(pct, 100.0)) / 100
+    if p > 0:
+        end = start + sweep * p
+        d.arc(box, start, end, fill=color, width=w)
+        # zaokrąglone końce łuku
+        import math
+        r = (box[2] - box[0]) / 2 - w / 2     # promień osi pierścienia
+        cx, cy = S / 2, S / 2
+        for ang in (start, end):
+            x = cx + r * math.cos(math.radians(ang))
+            y = cy + r * math.sin(math.radians(ang))
+            d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=color)
+    return im.resize((size, size), Image.LANCZOS)
+
+
+@lru_cache(maxsize=64)
+def tool_icon(kind: str, color: str = "#4f8cff", size: int = 40) -> Image.Image:
+    """Ikony funkcji serwisowych na kolorowym, zaokrąglonym tle."""
+    S = size * SS
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    u = S / 40
+    rgb = _hex(color)
+    d.rounded_rectangle([0, 0, S - 1, S - 1], radius=int(11 * u), fill=rgb + (46,))
+    w = max(1, int(2.2 * u))
+
+    def drop(cx, cy, r, fill):
+        d.polygon([(cx * u, (cy - 2.1 * r) * u), ((cx - r * 0.95) * u, (cy - 0.3 * r) * u),
+                   ((cx + r * 0.95) * u, (cy - 0.3 * r) * u)], fill=fill)
+        d.ellipse([(cx - r) * u, (cy - r) * u, (cx + r) * u, (cy + r) * u], fill=fill)
+
+    if kind == "nozzle":        # wzór testu dysz: schodkowe linie
+        for i, x in enumerate((11, 16, 21, 26, 31)):
+            top = 11 + (i % 2) * 3
+            d.line([x * u, top * u, x * u, (top + 15) * u], fill=color, width=w)
+        d.line([9 * u, 31 * u, 31 * u, 31 * u], fill=color, width=w)
+    elif kind == "clean":       # kropla + iskra
+        drop(18, 23, 6.5, color)
+        for dx, dy in ((0, -4), (0, 4), (-4, 0), (4, 0)):
+            d.line([29 * u, 13 * u, (29 + dx) * u, (13 + dy) * u], fill=color, width=w)
+    elif kind == "power":       # dwie krople
+        drop(15, 24, 5.5, color)
+        drop(26, 20, 5.5, color)
+    elif kind == "colors":      # cztery kolory
+        for (x, y), c in zip(((10, 10), (21, 10), (10, 21), (21, 21)),
+                             ("#22d3ee", "#e879f9", "#facc15", "#e5e7eb")):
+            d.rounded_rectangle([x * u, y * u, (x + 9) * u, (y + 9) * u], radius=int(2.5 * u), fill=c)
+    elif kind == "timer":       # zegar
+        d.ellipse([10 * u, 10 * u, 30 * u, 30 * u], outline=color, width=w)
+        d.line([20 * u, 20 * u, 20 * u, 14 * u], fill=color, width=w)
+        d.line([20 * u, 20 * u, 24.5 * u, 22.5 * u], fill=color, width=w)
+    elif kind == "backup":      # dyskietka
+        d.rounded_rectangle([10 * u, 10 * u, 30 * u, 30 * u], radius=int(3 * u), outline=color, width=w)
+        d.rectangle([14 * u, 10 * u, 25 * u, 17 * u], fill=color)
+        d.rounded_rectangle([14 * u, 21 * u, 26 * u, 30 * u], radius=int(1.5 * u), outline=color, width=w)
+    elif kind == "reset":       # strzałka w kółku
+        d.arc([10 * u, 10 * u, 30 * u, 30 * u], 40, 340, fill=color, width=w)
+        d.polygon([(30.5 * u, 9.5 * u), (31 * u, 18 * u), (23 * u, 15.5 * u)], fill=color)
+    elif kind == "info":
+        d.ellipse([10 * u, 10 * u, 30 * u, 30 * u], outline=color, width=w)
+        d.ellipse([18.6 * u, 13.5 * u, 21.4 * u, 16.3 * u], fill=color)
+        d.line([20 * u, 19 * u, 20 * u, 26.5 * u], fill=color, width=w)
+    return im.resize((size, size), Image.LANCZOS)

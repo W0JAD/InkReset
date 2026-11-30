@@ -1,4 +1,4 @@
-"""InkReset - prosty program serwisowy do drukarek Epson."""
+"""InkReset - program serwisowy do drukarek Epson. Autor: AWNEX Group."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import os
 import queue
 import sys
 import threading
-import time
 import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, messagebox
@@ -18,18 +17,24 @@ from inkreset import backend as be
 from inkreset import icons
 
 APP_NAME = "InkReset"
-VERSION = "1.3.0"
+VERSION = "2.0.0"
+AUTHOR = "AWNEX Group"
+COPYRIGHT = f"© 2026 {AUTHOR}"
 
 # --- Paleta ---------------------------------------------------------------
-BG = "#0f1420"
-CARD = "#171e2e"
-CARD_2 = "#1f2840"
-CARD_SEL = "#1d3157"
-BORDER = "#2a3550"
-TEXT = "#e8ecf5"
-MUTED = "#8a94ad"
-ACCENT = "#3b82f6"
-ACCENT_HOVER = "#2f6fd6"
+SIDEBAR = "#0a0e17"
+BG = "#0f1522"
+CARD = "#161d2d"
+CARD_2 = "#1d2638"
+CARD_HOVER = "#232e45"
+CARD_SEL = "#1b2d52"
+BORDER = "#26314a"
+TEXT = "#e9eef8"
+MUTED = "#8b96b0"
+SUBTLE = "#5d6884"
+ACCENT = "#4f8cff"
+ACCENT_HOVER = "#3d76e6"
+VIOLET = "#8b5cf6"
 DANGER = "#ef4444"
 DANGER_HOVER = "#d63a3a"
 OK = "#22c55e"
@@ -41,12 +46,17 @@ INK_COLORS = {
     "light magenta": "#f0abfc", "yellow": "#facc15", "red": "#ef4444",
     "gray": "#9ca3af", "grey": "#9ca3af",
 }
+INK_PL = {"black": "Czarny", "cyan": "Cyjan", "magenta": "Magenta", "yellow": "Żółty",
+          "photo black": "Foto czarny", "matte black": "Matowy czarny",
+          "light cyan": "Jasny cyjan", "light magenta": "Jasna magenta", "red": "Czerwony",
+          "gray": "Szary", "grey": "Szary"}
 
 FONT = "Segoe UI" if sys.platform == "win32" else "Helvetica"
 MONO = "Consolas" if sys.platform == "win32" else "Courier"
 USB_POLL_S = 3.0
 POWER_OFF = {"Wyłączone": 0, "15 min": 15, "30 min": 30, "1 godz.": 60,
              "2 godz.": 120, "4 godz.": 240, "8 godz.": 480, "12 godz.": 720}
+PAGES = ("Liczniki", "Serwis", "Informacje")
 
 
 def level_color(pct: float) -> str:
@@ -57,120 +67,153 @@ def level_color(pct: float) -> str:
     return OK
 
 
+def ctk_img(img, size):
+    return ctk.CTkImage(light_image=img, dark_image=img, size=size)
+
+
+def F(size, bold=False):
+    return (FONT, size, "bold") if bold else (FONT, size)
+
+
+# ==========================================================================
+#  Widżety
+# ==========================================================================
 class Card(ctk.CTkFrame):
-    def __init__(self, master, title: str = "", **kw):
-        super().__init__(master, fg_color=CARD, corner_radius=14,
-                         border_width=1, border_color=BORDER, **kw)
+    def __init__(self, master, title: str = "", subtitle: str = "", **kw):
+        kw.setdefault("fg_color", CARD)
+        super().__init__(master, corner_radius=16, border_width=1, border_color=BORDER, **kw)
         if title:
-            ctk.CTkLabel(self, text=title, font=(FONT, 15, "bold"), text_color=TEXT,
-                         anchor="w").pack(fill="x", padx=20, pady=(16, 8))
+            ctk.CTkLabel(self, text=title, font=F(15, True), text_color=TEXT,
+                         anchor="w").pack(fill="x", padx=22, pady=(18, 0))
+        if subtitle:
+            ctk.CTkLabel(self, text=subtitle, font=F(12), text_color=MUTED, anchor="w",
+                         justify="left").pack(fill="x", padx=22, pady=(2, 0))
 
 
-class WasteBar(ctk.CTkFrame):
-    def __init__(self, master, name: str):
+class Chip(ctk.CTkLabel):
+    def __init__(self, master, text="", color=MUTED, **kw):
+        super().__init__(master, text=text, font=F(11, True), text_color=color,
+                         fg_color=CARD_2, corner_radius=8, height=24, **kw)
+
+    def set(self, text, color=MUTED):
+        self.configure(text=f"  {text}  ", text_color=color)
+
+
+class Gauge(ctk.CTkFrame):
+    """Pierścieniowy wskaźnik licznika z procentem w środku."""
+
+    def __init__(self, master, name: str, size: int = 150):
         super().__init__(master, fg_color="transparent")
-        top = ctk.CTkFrame(self, fg_color="transparent")
-        top.pack(fill="x")
-        ctk.CTkLabel(top, text=name, font=(FONT, 13), text_color=TEXT).pack(side="left")
-        self.pct = ctk.CTkLabel(top, text="—", font=(FONT, 13, "bold"), text_color=MUTED)
-        self.pct.pack(side="right")
-        self.bar = ctk.CTkProgressBar(self, height=12, corner_radius=6,
-                                      fg_color=CARD_2, progress_color=OK)
-        self.bar.pack(fill="x", pady=(6, 0))
-        self.bar.set(0)
+        self.size = size
+        self.ring = ctk.CTkLabel(self, text="—", compound="center", font=F(24, True),
+                                 text_color=MUTED,
+                                 image=ctk_img(icons.gauge_image(0, OK, size * 2), (size, size)))
+        self.ring.pack()
+        ctk.CTkLabel(self, text=name, font=F(13, True), text_color=TEXT).pack(pady=(4, 0))
+        self.state = ctk.CTkLabel(self, text="", font=F(11), text_color=MUTED)
+        self.state.pack()
 
     def set(self, value: float):
-        color = level_color(value)
-        self.bar.configure(progress_color=color)
-        self.bar.set(min(value, 100) / 100)
-        self.pct.configure(text=f"{value:.1f} %", text_color=color)
+        col = level_color(value)
+        img = icons.gauge_image(round(value, 1), col, self.size * 2)
+        self.ring.configure(image=ctk_img(img, (self.size, self.size)),
+                            text=f"{value:.1f}%", text_color=TEXT)
+        self.state.configure(
+            text="pełny - wymagany reset" if value >= 100 else
+            "prawie pełny" if value >= 90 else "do obserwacji" if value >= 70 else "w normie",
+            text_color=col)
 
 
 class DeviceTile(ctk.CTkFrame):
-    """Klikalny kafelek wykrytej drukarki."""
+    """Klikalny kafelek wykrytej drukarki (panel boczny)."""
 
     def __init__(self, master, dev: be.Device, on_click):
-        super().__init__(master, fg_color=CARD_2, corner_radius=10, border_width=1,
-                         border_color=BORDER, cursor="hand2")
-        self.dev = dev
+        super().__init__(master, fg_color="transparent", corner_radius=12, border_width=1,
+                         border_color=SIDEBAR, cursor="hand2")
+        self.dev, self.selected = dev, False
         img = icons.printer_image(icons.kind_of(dev.name, dev.model), dev.transport,
-                                  size=96, dim=not dev.model)
-        self.icon = ctk.CTkImage(light_image=img, dark_image=img, size=(48, 48))
-        badge = ctk.CTkLabel(self, text="", image=self.icon, width=48)
-        badge.pack(side="left", padx=(10, 10), pady=8)
+                                  size=88, dim=not dev.model)
+        self.icon = ctk_img(img, (44, 44))
+        pic = ctk.CTkLabel(self, text="", image=self.icon, width=44)
+        pic.pack(side="left", padx=(10, 10), pady=9)
         txt = ctk.CTkFrame(self, fg_color="transparent")
-        txt.pack(side="left", fill="x", expand=True, pady=8)
+        txt.pack(side="left", fill="x", expand=True, pady=8, padx=(0, 8))
         name = dev.name.replace("EPSON ", "").replace(" Series", "") or "Epson"
-        ctk.CTkLabel(txt, text=name, font=(FONT, 13, "bold"), text_color=TEXT,
-                     anchor="w").pack(fill="x")
-        sub = dev.where + "  •  "
+        ctk.CTkLabel(txt, text=name, font=F(13, True), text_color=TEXT, anchor="w").pack(fill="x")
         if be.is_unverified(dev.model):
-            sub_ok, sub_col = f"jak {be.RELATED_MODELS[dev.model]} (niezweryfikowane)", WARN
+            dot, sub = WARN, f"jak {be.RELATED_MODELS[dev.model]} (niezweryf.)"
         elif dev.model:
-            sub_ok, sub_col = f"obsługiwana ({dev.model})", OK
+            dot, sub = OK, "w bazie"
         else:
-            sub_ok, sub_col = "model spoza bazy", WARN
-        row = ctk.CTkFrame(txt, fg_color="transparent")
-        row.pack(fill="x")
-        ctk.CTkLabel(row, text=sub, font=(FONT, 11), text_color=MUTED).pack(side="left")
-        ctk.CTkLabel(row, text=sub_ok, font=(FONT, 11), text_color=sub_col).pack(side="left")
-        for w in (self, badge, txt, row, *txt.winfo_children(), *row.winfo_children()):
+            dot, sub = WARN, "spoza bazy"
+        where = "USB" if dev.transport == "usb" else dev.ip
+        line = ctk.CTkFrame(txt, fg_color="transparent")
+        line.pack(fill="x")
+        ctk.CTkLabel(line, text="●", font=F(10), text_color=dot, width=10).pack(side="left")
+        ctk.CTkLabel(line, text=f" {where}  ·  {sub}", font=F(11), text_color=MUTED,
+                     anchor="w").pack(side="left")
+        for w in (self, pic, txt, line, *txt.winfo_children(), *line.winfo_children()):
             w.bind("<Button-1>", lambda _e: on_click(dev))
+            w.bind("<Enter>", lambda _e: self._hover(True))
+            w.bind("<Leave>", lambda _e: self._hover(False))
+
+    def _hover(self, on):
+        if not self.selected:
+            self.configure(fg_color=CARD if on else "transparent")
 
     def select(self, on: bool):
-        self.configure(fg_color=CARD_SEL if on else CARD_2,
-                       border_color=ACCENT if on else BORDER)
+        self.selected = on
+        self.configure(fg_color=CARD_SEL if on else "transparent",
+                       border_color=ACCENT if on else SIDEBAR)
 
 
-class RestartGuide(ctk.CTkToplevel):
-    """Okno z instrukcją wyłączenia i włączenia drukarki po resecie."""
+class ToolCard(ctk.CTkFrame):
+    """Kafelek funkcji serwisowej: ikona, tytuł, opis; cały klikalny."""
 
-    STEPS = [
-        ("Wyłącz drukarkę", "Naciśnij przycisk zasilania ⏻ na drukarce i poczekaj, aż zgaśnie.\n"
-                            "Nie wyciągaj kabla zasilania, gdy drukarka pracuje."),
-        ("Odczekaj 10 sekund", "Drukarka zapisze zmiany i całkowicie się wyłączy."),
-        ("Włącz drukarkę", "Naciśnij ⏻ ponownie. Uruchamianie trwa ok. 30-60 s -\n"
-                           "drukarka może przy tym chwilę pracować głowicą."),
-        ("Sprawdź liczniki", "Kliknij przycisk poniżej. Drukarkę USB program wykryje\n"
-                             "i odczyta sam, gdy tylko się włączy."),
-    ]
+    def __init__(self, master, kind, color, title, desc, command):
+        super().__init__(master, fg_color=CARD_2, corner_radius=14, border_width=1,
+                         border_color=BORDER, cursor="hand2")
+        self.command, self.enabled = command, True
+        self.img = ctk_img(icons.tool_icon(kind, color, 80), (40, 40))
+        pic = ctk.CTkLabel(self, text="", image=self.img)
+        pic.pack(side="left", padx=(14, 12), pady=14)
+        col = ctk.CTkFrame(self, fg_color="transparent")
+        col.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.t = ctk.CTkLabel(col, text=title, font=F(13, True), text_color=TEXT, anchor="w")
+        self.t.pack(fill="x")
+        ctk.CTkLabel(col, text=desc, font=F(11), text_color=MUTED, anchor="w",
+                     justify="left").pack(fill="x")
+        for w in (self, pic, col, *col.winfo_children()):
+            w.bind("<Button-1>", lambda _e: self.enabled and self.command())
+            w.bind("<Enter>", lambda _e: self.enabled and self.configure(fg_color=CARD_HOVER,
+                                                                           border_color=ACCENT))
+            w.bind("<Leave>", lambda _e: self.configure(fg_color=CARD_2, border_color=BORDER))
 
-    def __init__(self, app: "App", title: str, note: str = ""):
+    def configure(self, require_redraw=False, **kw):
+        if "state" in kw:
+            self.enabled = kw.pop("state") != "disabled"
+            self.t.configure(text_color=TEXT if self.enabled else SUBTLE)
+        if kw:
+            super().configure(require_redraw, **kw)
+
+
+# ==========================================================================
+#  Okna dialogowe
+# ==========================================================================
+class Dialog(ctk.CTkToplevel):
+    def __init__(self, app, title, w, h):
         super().__init__(app, fg_color=BG)
         self.app = app
         self.title(title)
-        self.geometry("520x560")
+        x = app.winfo_rootx() + (app.winfo_width() - w) // 2
+        y = app.winfo_rooty() + (app.winfo_height() - h) // 3
+        self.geometry(f"{w}x{h}+{max(x, 0)}+{max(y, 0)}")
         self.resizable(False, False)
         self.transient(app)
-        ctk.CTkLabel(self, text="✓  " + title, font=(FONT, 18, "bold"), text_color=OK,
-                     anchor="w").pack(fill="x", padx=24, pady=(22, 2))
-        ctk.CTkLabel(self, text="Aby drukarka zaczęła działać, uruchom ją ponownie:",
-                     font=(FONT, 13), text_color=MUTED, anchor="w").pack(fill="x", padx=24)
-        self.num_lbls = []
-        for i, (head, sub) in enumerate(self.STEPS, start=1):
-            row = ctk.CTkFrame(self, fg_color=CARD, corner_radius=12, border_width=1,
-                               border_color=BORDER)
-            row.pack(fill="x", padx=24, pady=(10 if i == 1 else 6, 0))
-            num = ctk.CTkLabel(row, text=str(i), width=34, height=34, corner_radius=17,
-                               fg_color=ACCENT, text_color="white", font=(FONT, 14, "bold"))
-            num.pack(side="left", padx=12, pady=10)
-            self.num_lbls.append(num)
-            col = ctk.CTkFrame(row, fg_color="transparent")
-            col.pack(side="left", fill="x", expand=True, pady=8)
-            ctk.CTkLabel(col, text=head, font=(FONT, 13, "bold"), text_color=TEXT,
-                         anchor="w").pack(fill="x")
-            ctk.CTkLabel(col, text=sub, font=(FONT, 11), text_color=MUTED, anchor="w",
-                         justify="left").pack(fill="x")
-        if note:
-            ctk.CTkLabel(self, text=note, font=(FONT, 11), text_color=WARN, justify="left",
-                         anchor="w", wraplength=470).pack(fill="x", padx=24, pady=(12, 0))
-        btns = ctk.CTkFrame(self, fg_color="transparent")
-        btns.pack(side="bottom", fill="x", padx=24, pady=20)
-        self.check_btn = app._btn(btns, "Sprawdź liczniki", self.check, height=40)
-        self.check_btn.pack(side="left", fill="x", expand=True)
-        app._btn(btns, "Zamknij", self.destroy, secondary=True, height=40,
-                 width=110).pack(side="left", padx=(10, 0))
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        if sys.platform == "win32":
+            ico = os.path.join(be._BASE, "assets", "icon.ico")
+            if os.path.exists(ico):
+                self.after(250, lambda: self.iconbitmap(ico))
         self.after(150, self._grab)
 
     def _grab(self):
@@ -181,8 +224,75 @@ class RestartGuide(ctk.CTkToplevel):
         except Exception:
             pass
 
+
+class AboutDialog(Dialog):
+    def __init__(self, app):
+        super().__init__(app, f"O programie {APP_NAME}", 440, 430)
+        self.logo = ctk_img(icons.logo_image(144), (72, 72))
+        ctk.CTkLabel(self, text="", image=self.logo).pack(pady=(30, 8))
+        ctk.CTkLabel(self, text=APP_NAME, font=F(24, True), text_color=TEXT).pack()
+        ctk.CTkLabel(self, text=f"wersja {VERSION}", font=F(12), text_color=MUTED).pack()
+        ctk.CTkLabel(self, text="Serwis i reset liczników tuszu drukarek Epson",
+                     font=F(13), text_color=TEXT).pack(pady=(14, 0))
+        box = ctk.CTkFrame(self, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
+        box.pack(fill="x", padx=30, pady=18)
+        for k, v in (("Autor", AUTHOR), ("Prawa autorskie", COPYRIGHT),
+                     ("Baza modeli", "epson_print_conf (EUPL-1.2)")):
+            row = ctk.CTkFrame(box, fg_color="transparent")
+            row.pack(fill="x", padx=16, pady=4)
+            ctk.CTkLabel(row, text=k, font=F(12), text_color=MUTED).pack(side="left")
+            ctk.CTkLabel(row, text=v, font=F(12, True), text_color=TEXT).pack(side="right")
+        app._btn(self, "Zamknij", self.destroy, height=38, width=140).pack(pady=(0, 20))
+
+
+class RestartGuide(Dialog):
+    """Okno z instrukcją wyłączenia i włączenia drukarki po resecie."""
+
+    STEPS = [
+        ("Wyłącz drukarkę", "Naciśnij przycisk zasilania ⏻ i poczekaj, aż drukarka zgaśnie.\n"
+                            "Nie wyciągaj kabla zasilania, gdy drukarka pracuje."),
+        ("Odczekaj 10 sekund", "Drukarka zapisze zmiany i całkowicie się wyłączy."),
+        ("Włącz drukarkę", "Naciśnij ⏻ ponownie. Uruchamianie trwa ok. 30-60 s -\n"
+                           "drukarka może przy tym chwilę pracować głowicą."),
+        ("Sprawdź liczniki", "Drukarkę USB program wykryje i odczyta sam, gdy tylko\n"
+                             "się włączy. Dla drukarki sieciowej kliknij przycisk poniżej."),
+    ]
+
+    def __init__(self, app: "App", title: str, note: str = ""):
+        super().__init__(app, title, 540, 590)
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.pack(fill="x", padx=26, pady=(24, 4))
+        self.ok_img = ctk_img(icons.tool_icon("reset", OK, 88), (44, 44))
+        ctk.CTkLabel(head, text="", image=self.ok_img).pack(side="left")
+        tt = ctk.CTkFrame(head, fg_color="transparent")
+        tt.pack(side="left", padx=12)
+        ctk.CTkLabel(tt, text=title, font=F(19, True), text_color=TEXT, anchor="w").pack(fill="x")
+        ctk.CTkLabel(tt, text="Aby drukarka zaczęła działać, uruchom ją ponownie:",
+                     font=F(12), text_color=MUTED, anchor="w").pack(fill="x")
+        self.num_lbls = []
+        for i, (h, sub) in enumerate(self.STEPS, start=1):
+            row = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+            row.pack(fill="x", padx=26, pady=(14 if i == 1 else 7, 0))
+            num = ctk.CTkLabel(row, text=str(i), width=36, height=36, corner_radius=18,
+                               fg_color=ACCENT, text_color="white", font=F(14, True))
+            num.pack(side="left", padx=14, pady=12)
+            self.num_lbls.append(num)
+            col = ctk.CTkFrame(row, fg_color="transparent")
+            col.pack(side="left", fill="x", expand=True, pady=10)
+            ctk.CTkLabel(col, text=h, font=F(13, True), text_color=TEXT, anchor="w").pack(fill="x")
+            ctk.CTkLabel(col, text=sub, font=F(11), text_color=MUTED, anchor="w",
+                         justify="left").pack(fill="x")
+        if note:
+            ctk.CTkLabel(self, text="⚠  " + note, font=F(12), text_color=WARN, justify="left",
+                         anchor="w", wraplength=480).pack(fill="x", padx=26, pady=(14, 0))
+        btns = ctk.CTkFrame(self, fg_color="transparent")
+        btns.pack(side="bottom", fill="x", padx=26, pady=22)
+        app._btn(btns, "Sprawdź liczniki", self.check, height=42).pack(side="left", fill="x", expand=True)
+        app._btn(btns, "Zamknij", self.destroy, secondary=True, height=42,
+                 width=120).pack(side="left", padx=(10, 0))
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+
     def mark(self, step: int):
-        """Zaznacz kroki do `step` jako wykonane."""
         for i, lbl in enumerate(self.num_lbls, start=1):
             if i <= step:
                 lbl.configure(text="✓", fg_color=OK)
@@ -202,13 +312,16 @@ class RestartGuide(ctk.CTkToplevel):
         super().destroy()
 
 
+# ==========================================================================
+#  Okno główne
+# ==========================================================================
 class App(ctk.CTk):
     def __init__(self, demo: bool = False, autoscan: bool = True):
         super().__init__(fg_color=BG)
         ctk.set_appearance_mode("dark")
-        self.title(f"{APP_NAME} {VERSION}")
-        self.geometry("1120x820")
-        self.minsize(1000, 760)
+        self.title(f"{APP_NAME} {VERSION} — {AUTHOR}")
+        self.geometry("1220x800")
+        self.minsize(1100, 720)
         if sys.platform == "win32":
             ico = os.path.join(be._BASE, "assets", "icon.ico")
             if os.path.exists(ico):
@@ -225,6 +338,7 @@ class App(ctk.CTk):
         self.queue_var = tk.StringVar()
         self.poweroff = tk.StringVar(value="30 min")
         self.demo = tk.BooleanVar(value=demo)
+        self.page = tk.StringVar(value=PAGES[0])
         self.models: list[str] = []
         self.events: queue.Queue = queue.Queue()   # wątki -> okno
         self.scan_gen = 0                         # unieważnia stare wyniki wykrywania
@@ -232,9 +346,13 @@ class App(ctk.CTk):
         self.last_key: str | None = None          # ostatnio wybrana drukarka
         self.awaiting_restart: str | None = None  # czekamy, aż ta drukarka się uruchomi
         self.guide: RestartGuide | None = None
+        self.log_open = False
         self._stop = threading.Event()
 
-        self._build()
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        self._build_sidebar()
+        self._build_main()
         self._load_models()
         self.log("Program gotowy. Szukam podłączonych drukarek…")
         self.after(100, self._pump)
@@ -243,231 +361,353 @@ class App(ctk.CTk):
             threading.Thread(target=self._usb_poller, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self._quit)
 
-    # ================================================================== UI
-    def _build(self):
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.pack(fill="x", padx=24, pady=(20, 12))
-        logo = ctk.CTkFrame(header, width=44, height=44, corner_radius=12, fg_color=ACCENT)
-        logo.pack(side="left")
-        logo.pack_propagate(False)
-        drop = tk.Canvas(logo, width=22, height=28, bg=ACCENT, highlightthickness=0)
-        drop.place(relx=.5, rely=.5, anchor="center")
-        drop.create_polygon(11, 1, 3, 15, 19, 15, fill="white", outline="")
-        drop.create_oval(3, 9, 19, 26, fill="white", outline="")
-        titles = ctk.CTkFrame(header, fg_color="transparent")
-        titles.pack(side="left", padx=14)
-        ctk.CTkLabel(titles, text=APP_NAME, font=(FONT, 22, "bold"), text_color=TEXT).pack(anchor="w")
-        ctk.CTkLabel(titles, text="Serwis i reset liczników tuszu • drukarki Epson",
-                     font=(FONT, 12), text_color=MUTED).pack(anchor="w")
-        ctk.CTkSwitch(header, text="Tryb demo", variable=self.demo, font=(FONT, 12),
-                      text_color=MUTED, progress_color=ACCENT,
-                      command=self._on_demo).pack(side="right")
+    # ------------------------------------------------------------ panel boczny
+    def _build_sidebar(self):
+        sb = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, width=310)
+        sb.grid(row=0, column=0, sticky="nsw")
+        sb.grid_propagate(False)
+        sb.pack_propagate(False)
 
-        body = ctk.CTkFrame(self, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=24)
-        body.grid_columnconfigure(0, weight=2, uniform="c")
-        body.grid_columnconfigure(1, weight=3, uniform="c")
-        body.grid_rowconfigure(0, weight=1)
+        brand = ctk.CTkFrame(sb, fg_color="transparent")
+        brand.pack(fill="x", padx=20, pady=(22, 18))
+        self._logo = ctk_img(icons.logo_image(88), (44, 44))
+        ctk.CTkLabel(brand, text="", image=self._logo).pack(side="left")
+        bt = ctk.CTkFrame(brand, fg_color="transparent")
+        bt.pack(side="left", padx=12)
+        ctk.CTkLabel(bt, text=APP_NAME, font=F(20, True), text_color=TEXT, anchor="w").pack(fill="x")
+        ctk.CTkLabel(bt, text=f"by {AUTHOR}", font=F(11), text_color=MUTED, anchor="w").pack(fill="x")
 
-        self._build_devices(body)
-        self._build_tabs(body)
-
-        logcard = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14, border_width=1,
-                               border_color=BORDER)
-        logcard.pack(fill="x", padx=24, pady=(12, 20))
-        self.logbox = ctk.CTkTextbox(logcard, height=104, fg_color=CARD, text_color=MUTED,
-                                     font=(MONO, 12), wrap="word")
-        self.logbox.pack(fill="both", padx=10, pady=8)
-        for tag, col in (("ok", OK), ("err", DANGER), ("warn", WARN)):
-            self.logbox.tag_config(tag, foreground=col)
-        self.logbox.configure(state="disabled")
-
-    # --- lewa kolumna: drukarki
-    def _build_devices(self, body):
-        card = Card(body)
-        card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        top = ctk.CTkFrame(card, fg_color="transparent")
-        top.pack(fill="x", padx=20, pady=(16, 2))
-        ctk.CTkLabel(top, text="Drukarki", font=(FONT, 15, "bold"), text_color=TEXT).pack(side="left")
-        self.refresh_btn = self._btn(top, "⟳  Odśwież", self.discover, secondary=True,
-                                     width=96, height=30)
+        head = ctk.CTkFrame(sb, fg_color="transparent")
+        head.pack(fill="x", padx=20, pady=(4, 0))
+        ctk.CTkLabel(head, text="DRUKARKI", font=F(11, True), text_color=SUBTLE).pack(side="left")
+        self.refresh_btn = ctk.CTkButton(head, text="⟳", width=30, height=28, corner_radius=8,
+                                         font=F(15, True), fg_color="transparent",
+                                         hover_color=CARD, text_color=MUTED, command=self.discover)
         self.refresh_btn.pack(side="right")
-        self.scan_lbl = ctk.CTkLabel(card, text="", font=(FONT, 11), text_color=MUTED, anchor="w")
+        self.scan_lbl = ctk.CTkLabel(sb, text="", font=F(11), text_color=MUTED, anchor="w")
         self.scan_lbl.pack(fill="x", padx=20)
 
-        self.dev_list = ctk.CTkScrollableFrame(card, fg_color="transparent", height=200,
-                                               scrollbar_button_color=BORDER)
-        self.dev_list.pack(fill="both", expand=True, padx=12, pady=(6, 6))
-        self.no_dev = ctk.CTkLabel(self.dev_list, text="Nie znaleziono jeszcze drukarek.\n"
-                                   "Podłącz drukarkę USB lub sprawdź, czy jest w tej samej sieci.",
-                                   font=(FONT, 12), text_color=MUTED, justify="left")
-        self.no_dev.pack(anchor="w", padx=8, pady=8)
+        self.dev_list = ctk.CTkScrollableFrame(sb, fg_color="transparent",
+                                               scrollbar_button_color=CARD_2,
+                                               scrollbar_button_hover_color=BORDER)
+        self.dev_list.pack(fill="both", expand=True, padx=8, pady=(6, 4))
+        self.no_dev = ctk.CTkLabel(self.dev_list, text="Szukam drukarek…\n\nPodłącz drukarkę USB "
+                                   "lub sprawdź,\nczy jest w tej samej sieci.",
+                                   font=F(12), text_color=MUTED, justify="left")
+        self.no_dev.pack(anchor="w", padx=12, pady=8)
 
-        ctk.CTkLabel(card, text="Dodaj drukarkę sieciową po adresie IP", font=(FONT, 12),
-                     text_color=MUTED, anchor="w").pack(fill="x", padx=20)
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=20, pady=(4, 12))
-        ctk.CTkEntry(row, textvariable=self.manual_ip, height=34, placeholder_text="np. 192.168.1.50",
-                     font=(FONT, 13), fg_color=CARD_2, border_color=BORDER).pack(
-            side="left", fill="x", expand=True)
-        self.add_btn = self._btn(row, "Dodaj", self.on_add_ip, secondary=True, width=70, height=34)
-        self.add_btn.pack(side="left", padx=(8, 0))
+        # dodawanie po IP (rozwijane)
+        self.add_toggle = ctk.CTkButton(sb, text="＋  Dodaj drukarkę po IP", anchor="w", height=34,
+                                        corner_radius=10, font=F(12, True), fg_color="transparent",
+                                        hover_color=CARD, text_color=ACCENT, command=self._toggle_add)
+        self.add_toggle.pack(fill="x", padx=12)
+        self.add_row = ctk.CTkFrame(sb, fg_color="transparent")
+        ctk.CTkEntry(self.add_row, textvariable=self.manual_ip, height=34, corner_radius=10,
+                     placeholder_text="np. 192.168.1.50", font=F(12), fg_color=CARD,
+                     border_color=BORDER).pack(side="left", fill="x", expand=True)
+        self.add_btn = self._btn(self.add_row, "Dodaj", self.on_add_ip, width=64, height=34)
+        self.add_btn.pack(side="left", padx=(6, 0))
 
-        ctk.CTkLabel(card, text="Model (z bazy obsługiwanych)", font=(FONT, 12),
-                     text_color=MUTED, anchor="w").pack(fill="x", padx=20)
+        foot = ctk.CTkFrame(sb, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", padx=20, pady=(6, 16))
+        ctk.CTkFrame(sb, fg_color=BORDER, height=1).pack(side="bottom", fill="x", padx=20, pady=(8, 4))
+        row = ctk.CTkFrame(foot, fg_color="transparent")
+        row.pack(fill="x")
+        ctk.CTkSwitch(row, text="Tryb demo", variable=self.demo, font=F(12), text_color=MUTED,
+                      progress_color=ACCENT, command=self._on_demo, switch_width=36,
+                      switch_height=18).pack(side="left")
+        ctk.CTkButton(row, text="O programie", width=96, height=28, corner_radius=8, font=F(12),
+                      fg_color="transparent", hover_color=CARD, text_color=MUTED,
+                      command=lambda: AboutDialog(self)).pack(side="right")
+        ctk.CTkLabel(foot, text=f"v{VERSION}  ·  {COPYRIGHT}", font=F(10), text_color=SUBTLE,
+                     anchor="w").pack(fill="x", pady=(8, 0))
+
+    def _toggle_add(self):
+        if self.add_row.winfo_ismapped():
+            self.add_row.pack_forget()
+        else:
+            self.add_row.pack(fill="x", padx=20, pady=(2, 8), after=self.add_toggle)
+
+    # ----------------------------------------------------------- część główna
+    def _build_main(self):
+        main = ctk.CTkFrame(self, fg_color="transparent")
+        main.grid(row=0, column=1, sticky="nsew", padx=26, pady=(22, 16))
+        main.grid_columnconfigure(0, weight=1)
+        main.grid_rowconfigure(2, weight=1)
+
+        # --- karta wybranej drukarki
+        hero = Card(main)
+        hero.grid(row=0, column=0, sticky="ew")
+        inner = ctk.CTkFrame(hero, fg_color="transparent")
+        inner.pack(fill="x", padx=20, pady=(16, 10))
+        self.hero_img = ctk.CTkLabel(inner, text="", width=72)
+        self.hero_img.pack(side="left")
+        self._set_hero_icon(None)
+        txt = ctk.CTkFrame(inner, fg_color="transparent")
+        txt.pack(side="left", fill="x", expand=True, padx=16)
+        self.hero_name = ctk.CTkLabel(txt, text="Nie wybrano drukarki", font=F(21, True),
+                                      text_color=TEXT, anchor="w")
+        self.hero_name.pack(fill="x")
+        chips = ctk.CTkFrame(txt, fg_color="transparent")
+        chips.pack(fill="x", pady=(6, 0))
+        self.chip_conn = Chip(chips)
+        self.chip_conn.pack(side="left")
+        self.chip_model = Chip(chips)
+        self.chip_model.pack(side="left", padx=6)
+        self.chip_status = Chip(chips)
+        self.chip_status.pack(side="left")
+        self.chip_conn.set("Wybierz drukarkę z listy po lewej")
+        self.read_btn = self._btn(inner, "Odczytaj stan", self.on_read, height=46, width=170)
+        self.read_btn.pack(side="right")
+        mrow = ctk.CTkFrame(hero, fg_color="transparent")
+        mrow.pack(fill="x", padx=20, pady=(0, 14))
+        ctk.CTkLabel(mrow, text="Model w bazie:", font=F(12), text_color=MUTED).pack(side="left")
         self.model_box = ctk.CTkComboBox(
-            card, variable=self.model, values=[], height=34, font=(FONT, 13),
-            fg_color=CARD_2, border_color=BORDER, button_color=BORDER,
-            dropdown_fg_color=CARD_2, dropdown_font=(FONT, 12),
-            command=lambda _v: self._reset_backend())
-        self.model_box.pack(fill="x", padx=20, pady=(4, 2))
+            mrow, variable=self.model, values=[], height=30, width=170, font=F(12),
+            corner_radius=8, fg_color=CARD_2, border_color=BORDER, button_color=BORDER,
+            dropdown_fg_color=CARD_2, dropdown_font=F(12), command=lambda _v: self._reset_backend())
+        self.model_box.pack(side="left", padx=8)
         self.model_box.bind("<KeyRelease>", self._filter_models)
-        self.model_count = ctk.CTkLabel(card, text="", font=(FONT, 11), text_color=MUTED, anchor="w")
-        self.model_count.pack(fill="x", padx=20)
-
-        self.read_btn = self._btn(card, "Odczytaj stan", self.on_read, height=42)
-        self.read_btn.pack(fill="x", padx=20, pady=(12, 6))
-        self.progress = ctk.CTkProgressBar(card, mode="indeterminate", height=4,
+        self.model_count = ctk.CTkLabel(mrow, text="", font=F(11), text_color=SUBTLE)
+        self.model_count.pack(side="left", padx=4)
+        self.progress = ctk.CTkProgressBar(hero, mode="indeterminate", height=3, corner_radius=0,
                                            progress_color=CARD, fg_color=CARD)
-        self.progress.pack(fill="x", padx=20, pady=(0, 14))
+        self.progress.pack(fill="x", side="bottom", padx=16, pady=(0, 2))
 
-    # --- prawa kolumna: zakładki
-    def _build_tabs(self, body):
-        tabs = ctk.CTkTabview(body, fg_color=CARD, corner_radius=14, border_width=1,
-                              border_color=BORDER, segmented_button_fg_color=CARD_2,
-                              segmented_button_selected_color=ACCENT,
-                              segmented_button_selected_hover_color=ACCENT_HOVER,
-                              segmented_button_unselected_color=CARD_2,
-                              text_color=TEXT, anchor="nw")
-        tabs.grid(row=0, column=1, sticky="nsew")
-        tabs._segmented_button.configure(font=(FONT, 13, "bold"))
-        self.tabs = tabs
-        self._tab_counters(tabs.add("  Liczniki  "))
-        self._tab_service(tabs.add("  Serwis  "))
-        self._tab_info(tabs.add("  Informacje  "))
+        # --- nawigacja
+        nav = ctk.CTkSegmentedButton(main, values=list(PAGES), variable=self.page,
+                                     command=self._show_page, height=38, font=F(13, True),
+                                     corner_radius=12, fg_color=CARD, selected_color=ACCENT,
+                                     selected_hover_color=ACCENT_HOVER, unselected_color=CARD,
+                                     unselected_hover_color=CARD_2, text_color=TEXT)
+        nav.grid(row=1, column=0, sticky="w", pady=(16, 12))
 
-    def _section(self, master, title, sub=""):
-        ctk.CTkLabel(master, text=title, font=(FONT, 13, "bold"), text_color=TEXT,
-                     anchor="w").pack(fill="x", padx=12, pady=(10, 0))
-        if sub:
-            ctk.CTkLabel(master, text=sub, font=(FONT, 11), text_color=MUTED, anchor="w",
-                         justify="left").pack(fill="x", padx=12)
+        # --- strony
+        self.page_host = ctk.CTkFrame(main, fg_color="transparent")
+        self.page_host.grid(row=2, column=0, sticky="nsew")
+        self.pages = {
+            "Liczniki": self._page_counters(self.page_host),
+            "Serwis": self._page_service(self.page_host),
+            "Informacje": self._page_info(self.page_host),
+        }
+        self._show_page(PAGES[0])
 
-    def _tab_counters(self, tab):
-        info = ctk.CTkFrame(tab, fg_color=CARD_2, corner_radius=10)
-        info.pack(fill="x", padx=12, pady=(6, 12))
-        info.grid_columnconfigure((1, 2, 3), weight=1)
-        self.big_icon = ctk.CTkLabel(info, text="", width=64)
-        self.big_icon.grid(row=0, column=0, rowspan=2, padx=(12, 0), pady=6)
-        self.info_vals = {}
-        for i, key in enumerate(["Model", "Nr seryjny", "Status"], start=1):
-            ctk.CTkLabel(info, text=key, font=(FONT, 11), text_color=MUTED).grid(
-                row=0, column=i, sticky="w", padx=14, pady=(10, 0))
-            v = ctk.CTkLabel(info, text="—", font=(FONT, 14, "bold"), text_color=TEXT)
-            v.grid(row=1, column=i, sticky="w", padx=14, pady=(0, 10))
-            self.info_vals[key] = v
+        # --- dziennik (zwijany)
+        self._build_log(main)
 
-        self._section(tab, "Liczniki zużytego tuszu")
-        self.waste_box = ctk.CTkFrame(tab, fg_color="transparent")
-        self.waste_box.pack(fill="x", padx=12, pady=(8, 10))
-        self._empty(self.waste_box, "Brak danych - wybierz drukarkę i kliknij „Odczytaj stan”.")
+    def _set_hero_icon(self, dev):
+        if dev is None:
+            img = icons.printer_image("cart", "usb", 144, dim=True)
+        else:
+            img = icons.printer_image(icons.kind_of(dev.name, dev.model), dev.transport,
+                                      144, dim=not dev.model)
+        self._hero_icon = ctk_img(img, (72, 72))
+        self.hero_img.configure(image=self._hero_icon)
 
-        self._section(tab, "Poziom tuszu")
-        self.ink_box = ctk.CTkFrame(tab, fg_color="transparent")
-        self.ink_box.pack(fill="x", padx=12, pady=(8, 8))
+    def _show_page(self, name):
+        self.page.set(name)
+        for n, p in self.pages.items():
+            if n == name:
+                p.pack(fill="both", expand=True)
+            else:
+                p.pack_forget()
+
+    # --- strona: Liczniki
+    def _page_counters(self, host):
+        page = ctk.CTkFrame(host, fg_color="transparent")
+        page.grid_columnconfigure(0, weight=3)
+        page.grid_columnconfigure(1, weight=2)
+        page.grid_rowconfigure(0, weight=1)
+
+        waste = Card(page, "Liczniki zużytego tuszu",
+                     "Po przekroczeniu 100% drukarka blokuje się i wymaga resetu.")
+        waste.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        self.waste_box = ctk.CTkFrame(waste, fg_color="transparent")
+        self.waste_box.pack(fill="both", expand=True, padx=16, pady=10)
+        self._empty(self.waste_box, "Kliknij „Odczytaj stan”, aby zobaczyć liczniki.")
+
+        side = Card(page, "Tusz")
+        side.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        self.ink_box = ctk.CTkFrame(side, fg_color="transparent")
+        self.ink_box.pack(fill="both", expand=True, padx=16, pady=10)
         self._empty(self.ink_box, "—")
+        self.serial_lbl = ctk.CTkLabel(side, text="", font=F(11), text_color=MUTED, anchor="w")
+        self.serial_lbl.pack(fill="x", padx=22, pady=(0, 14))
 
-        ctk.CTkLabel(tab, text="ⓘ  Po resecie wyłącz drukarkę, odczekaj 10 s i włącz ją ponownie.",
-                     font=(FONT, 11), text_color=MUTED, anchor="w").pack(
-            side="bottom", fill="x", padx=14, pady=(0, 8))
-        actions = ctk.CTkFrame(tab, fg_color="transparent")
-        actions.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
-        self.reset_btn = self._btn(actions, "Resetuj liczniki", self.on_reset, danger=True, height=44)
-        self.reset_btn.pack(side="left", fill="x", expand=True)
-        self.temp_btn = self._btn(actions, "Reset tymczasowy", self.on_temp_reset,
-                                  secondary=True, height=44, width=150)
-        self.temp_btn.pack(side="left", padx=(10, 0))
+        actions = Card(page)
+        actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+        arow = ctk.CTkFrame(actions, fg_color="transparent")
+        arow.pack(fill="x", padx=18, pady=16)
+        self.reset_img = ctk_img(icons.tool_icon("reset", DANGER, 80), (40, 40))
+        ctk.CTkLabel(arow, text="", image=self.reset_img).pack(side="left")
+        at = ctk.CTkFrame(arow, fg_color="transparent")
+        at.pack(side="left", padx=12, fill="x", expand=True)
+        ctk.CTkLabel(at, text="Reset liczników", font=F(14, True), text_color=TEXT,
+                     anchor="w").pack(fill="x")
+        ctk.CTkLabel(at, text="Przed zapisem program sam zrobi kopię EEPROM. Po resecie wyłącz "
+                     "drukarkę,\nodczekaj 10 s i włącz ją ponownie - poprowadzimy Cię krok po kroku.",
+                     font=F(11), text_color=MUTED, anchor="w", justify="left").pack(fill="x")
+        self.temp_btn = self._btn(arow, "Reset tymczasowy", self.on_temp_reset, secondary=True,
+                                  height=44, width=160)
+        self.temp_btn.pack(side="right")
+        self.reset_btn = self._btn(arow, "Resetuj liczniki", self.on_reset, danger=True,
+                                   height=44, width=180)
+        self.reset_btn.pack(side="right", padx=(0, 10))
+        return page
 
-    def _tab_service(self, tab):
-        self._section(tab, "Głowica drukująca",
-                      "Do testu dysz i wzoru kolorów włóż do drukarki kartkę A4.")
-        grid = ctk.CTkFrame(tab, fg_color="transparent")
-        grid.pack(fill="x", padx=12, pady=(8, 4))
-        grid.grid_columnconfigure((0, 1), weight=1)
+    # --- strona: Serwis
+    def _page_service(self, host):
+        page = ctk.CTkFrame(host, fg_color="transparent")
+        head = Card(page, "Głowica drukująca",
+                    "Do testu dysz i wzoru kolorów włóż do drukarki kartkę A4.")
+        head.pack(fill="x")
+        grid = ctk.CTkFrame(head, fg_color="transparent")
+        grid.pack(fill="x", padx=16, pady=(12, 16))
+        grid.grid_columnconfigure((0, 1), weight=1, uniform="t")
         self.svc_btns = []
         items = [
-            ("Test dysz", "Drukuje wzór kontrolny dysz", self.on_nozzle),
-            ("Czyszczenie głowicy", "Standardowe czyszczenie", lambda: self.on_clean(False)),
-            ("Czyszczenie intensywne", "Zużywa dużo tuszu", lambda: self.on_clean(True)),
-            ("Wzór testowy kolorów", "Strona testowa jakości", self.on_color_test),
+            ("nozzle", ACCENT, "Test dysz", "Drukuje wzór kontrolny - przerwy\noznaczają zatkane dysze",
+             self.on_nozzle),
+            ("clean", "#22d3ee", "Czyszczenie głowicy", "Standardowe czyszczenie,\ntrwa ok. 1 minuty",
+             lambda: self.on_clean(False)),
+            ("power", WARN, "Czyszczenie intensywne", "Gdy zwykłe nie pomaga -\nzużywa dużo tuszu",
+             lambda: self.on_clean(True)),
+            ("colors", VIOLET, "Wzór testowy kolorów", "Strona testowa jakości\nwydruku",
+             self.on_color_test),
         ]
-        for i, (t, sub, cmd) in enumerate(items):
-            b = ctk.CTkButton(grid, text=f"{t}\n{sub}", command=cmd, height=56, corner_radius=10,
-                              font=(FONT, 12, "bold"), fg_color=CARD_2, hover_color=BORDER,
-                              text_color=TEXT, border_width=1, border_color=BORDER)
-            b.grid(row=i // 2, column=i % 2, sticky="ew", padx=4, pady=4)
-            self.svc_btns.append(b)
-
-        self.queue_row = ctk.CTkFrame(tab, fg_color="transparent")
-        ctk.CTkLabel(self.queue_row, text="Zapasowo - kolejka Windows:", font=(FONT, 12),
+        for i, (k, c, t, d, cmd) in enumerate(items):
+            card = ToolCard(grid, k, c, t, d, cmd)
+            card.grid(row=i // 2, column=i % 2, sticky="ew", padx=6, pady=6)
+            self.svc_btns.append(card)
+        self.queue_row = ctk.CTkFrame(head, fg_color="transparent")
+        ctk.CTkLabel(self.queue_row, text="Zapasowo - kolejka Windows:", font=F(11),
                      text_color=MUTED).pack(side="left")
         self.queue_box = ctk.CTkComboBox(self.queue_row, variable=self.queue_var, values=[""],
-                                         height=30, font=(FONT, 12), fg_color=CARD_2,
+                                         height=28, font=F(11), corner_radius=8, fg_color=CARD_2,
                                          border_color=BORDER, button_color=BORDER,
                                          dropdown_fg_color=CARD_2,
                                          command=lambda _v: self._reset_backend())
         self.queue_box.pack(side="left", fill="x", expand=True, padx=(8, 0))
 
-        self._section(tab, "Ustawienia drukarki")
-        row = ctk.CTkFrame(tab, fg_color="transparent")
-        row.pack(fill="x", padx=12, pady=(8, 4))
-        ctk.CTkLabel(row, text="Automatyczne wyłączanie:", font=(FONT, 12), text_color=TEXT).pack(side="left")
-        ctk.CTkOptionMenu(row, variable=self.poweroff, values=list(POWER_OFF), width=120, height=30,
-                          font=(FONT, 12), fg_color=CARD_2, button_color=BORDER,
-                          dropdown_fg_color=CARD_2).pack(side="left", padx=8)
-        b = self._btn(row, "Zapisz", self.on_poweroff, secondary=True, width=80, height=30)
-        b.pack(side="left")
+        low = ctk.CTkFrame(page, fg_color="transparent")
+        low.pack(fill="x", pady=(16, 0))
+        low.grid_columnconfigure((0, 1), weight=1, uniform="l")
+
+        st = Card(low)
+        st.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        r1 = ctk.CTkFrame(st, fg_color="transparent")
+        r1.pack(fill="x", padx=18, pady=(16, 4))
+        self._timer_img = ctk_img(icons.tool_icon("timer", ACCENT, 80), (40, 40))
+        ctk.CTkLabel(r1, text="", image=self._timer_img).pack(side="left")
+        t1 = ctk.CTkFrame(r1, fg_color="transparent")
+        t1.pack(side="left", padx=12)
+        ctk.CTkLabel(t1, text="Automatyczne wyłączanie", font=F(13, True), text_color=TEXT,
+                     anchor="w").pack(fill="x")
+        ctk.CTkLabel(t1, text="Po jakim czasie bezczynności\ndrukarka sama się wyłączy",
+                     font=F(11), text_color=MUTED, anchor="w", justify="left").pack(fill="x")
+        r2 = ctk.CTkFrame(st, fg_color="transparent")
+        r2.pack(fill="x", padx=18, pady=(8, 16))
+        ctk.CTkOptionMenu(r2, variable=self.poweroff, values=list(POWER_OFF), height=34,
+                          corner_radius=10, font=F(12), fg_color=CARD_2, button_color=BORDER,
+                          button_hover_color=CARD_HOVER, dropdown_fg_color=CARD_2).pack(
+            side="left", fill="x", expand=True)
+        b = self._btn(r2, "Zapisz", self.on_poweroff, secondary=True, width=90, height=34)
+        b.pack(side="left", padx=(8, 0))
         self.svc_btns.append(b)
 
-        self._section(tab, "Kopia zapasowa",
-                      "Zapisz zawartość pamięci EEPROM do pliku - warto zrobić przed resetem.")
-        b = self._btn(tab, "Zapisz kopię EEPROM…", self.on_backup, secondary=True, height=36)
-        b.pack(anchor="w", padx=12, pady=(8, 4))
+        bk = Card(low)
+        bk.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        r1 = ctk.CTkFrame(bk, fg_color="transparent")
+        r1.pack(fill="x", padx=18, pady=(16, 4))
+        self._bk_img = ctk_img(icons.tool_icon("backup", OK, 80), (40, 40))
+        ctk.CTkLabel(r1, text="", image=self._bk_img).pack(side="left")
+        t1 = ctk.CTkFrame(r1, fg_color="transparent")
+        t1.pack(side="left", padx=12)
+        ctk.CTkLabel(t1, text="Kopia zapasowa EEPROM", font=F(13, True), text_color=TEXT,
+                     anchor="w").pack(fill="x")
+        ctk.CTkLabel(t1, text="Zapisz pamięć drukarki do pliku.\nKopie automatyczne: "
+                     "Dokumenty\\InkReset", font=F(11), text_color=MUTED, anchor="w",
+                     justify="left").pack(fill="x")
+        b = self._btn(bk, "Zapisz kopię…", self.on_backup, secondary=True, height=34)
+        b.pack(fill="x", padx=18, pady=(8, 16))
         self.svc_btns.append(b)
+        return page
 
-    def _tab_info(self, tab):
-        row = ctk.CTkFrame(tab, fg_color="transparent")
-        row.pack(fill="x", padx=12, pady=(6, 8))
-        self.info_btn = self._btn(row, "Odczytaj informacje", self.on_info, height=36)
-        self.info_btn.pack(side="left")
-        self.report_btn = self._btn(row, "Zapisz raport…", self.on_report, secondary=True, height=36)
-        self.report_btn.pack(side="left", padx=8)
-        self.info_list = ctk.CTkScrollableFrame(tab, fg_color=CARD_2, corner_radius=10,
-                                                scrollbar_button_color=BORDER)
-        self.info_list.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+    # --- strona: Informacje
+    def _page_info(self, host):
+        page = Card(host)
+        top = ctk.CTkFrame(page, fg_color="transparent")
+        top.pack(fill="x", padx=20, pady=(16, 10))
+        self._info_img = ctk_img(icons.tool_icon("info", ACCENT, 80), (40, 40))
+        ctk.CTkLabel(top, text="", image=self._info_img).pack(side="left")
+        tt = ctk.CTkFrame(top, fg_color="transparent")
+        tt.pack(side="left", padx=12)
+        ctk.CTkLabel(tt, text="Informacje serwisowe", font=F(15, True), text_color=TEXT,
+                     anchor="w").pack(fill="x")
+        ctk.CTkLabel(tt, text="Firmware, liczniki stron i czyszczeń, wymiany tuszu, historia błędów",
+                     font=F(11), text_color=MUTED, anchor="w").pack(fill="x")
+        self.report_btn = self._btn(top, "Zapisz raport…", self.on_report, secondary=True, height=36)
+        self.report_btn.pack(side="right")
+        self.info_btn = self._btn(top, "Odczytaj informacje", self.on_info, height=36)
+        self.info_btn.pack(side="right", padx=8)
+        self.info_list = ctk.CTkScrollableFrame(page, fg_color="transparent",
+                                                scrollbar_button_color=CARD_2)
+        self.info_list.pack(fill="both", expand=True, padx=14, pady=(0, 14))
         self.info_list.grid_columnconfigure(1, weight=1)
         self.info_rows: list[tuple[str, str]] = []
-        ctk.CTkLabel(self.info_list, text="Numer seryjny, firmware, liczniki stron, czyszczeń,\n"
-                     "wymian tuszu i historia błędów.", font=(FONT, 12), text_color=MUTED,
-                     justify="left").grid(row=0, column=0, sticky="w", padx=10, pady=10)
+        ctk.CTkLabel(self.info_list, text="Kliknij „Odczytaj informacje”.", font=F(12),
+                     text_color=MUTED).grid(row=0, column=0, sticky="w", padx=8, pady=8)
+        return page
+
+    # --- dziennik
+    def _build_log(self, main):
+        bar = ctk.CTkFrame(main, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
+        bar.grid(row=3, column=0, sticky="ew", pady=(14, 0))
+        top = ctk.CTkFrame(bar, fg_color="transparent", height=36)
+        top.pack(fill="x", padx=12, pady=4)
+        self.log_dot = ctk.CTkLabel(top, text="●", font=F(12), text_color=SUBTLE, width=14)
+        self.log_dot.pack(side="left")
+        self.log_last = ctk.CTkLabel(top, text="", font=F(12), text_color=MUTED, anchor="w")
+        self.log_last.pack(side="left", fill="x", expand=True, padx=8)
+        self.log_toggle = ctk.CTkButton(top, text="Dziennik  ▴", width=100, height=26,
+                                        corner_radius=8, font=F(11, True), fg_color="transparent",
+                                        hover_color=CARD_2, text_color=MUTED,
+                                        command=self._toggle_log)
+        self.log_toggle.pack(side="right")
+        self.logbox = ctk.CTkTextbox(bar, height=130, fg_color=CARD, text_color=MUTED,
+                                     font=(MONO, 12), wrap="word", corner_radius=0)
+        for tag, col in (("ok", OK), ("err", DANGER), ("warn", WARN)):
+            self.logbox.tag_config(tag, foreground=col)
+        self.logbox.configure(state="disabled")
+
+    def _toggle_log(self):
+        self.log_open = not self.log_open
+        if self.log_open:
+            self.logbox.pack(fill="x", padx=10, pady=(0, 8))
+            self.log_toggle.configure(text="Dziennik  ▾")
+            self.logbox.see("end")
+        else:
+            self.logbox.pack_forget()
+            self.log_toggle.configure(text="Dziennik  ▴")
 
     # ============================================================ pomocnicze
     def _btn(self, master, text, cmd, secondary=False, danger=False, **kw):
         if danger:
             colors = dict(fg_color=DANGER, hover_color=DANGER_HOVER, text_color="white")
         elif secondary:
-            colors = dict(fg_color=CARD_2, hover_color=BORDER, text_color=TEXT,
+            colors = dict(fg_color=CARD_2, hover_color=CARD_HOVER, text_color=TEXT,
                           border_width=1, border_color=BORDER)
         else:
             colors = dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="white")
         kw.setdefault("height", 38)
         return ctk.CTkButton(master, text=text, command=cmd, corner_radius=10,
-                             font=(FONT, 13, "bold"), **colors, **kw)
+                             font=F(13, True), **colors, **kw)
 
     def _empty(self, frame, text):
         for w in frame.winfo_children():
             w.destroy()
-        ctk.CTkLabel(frame, text=text, font=(FONT, 12), text_color=MUTED, anchor="w").pack(fill="x")
+        ctk.CTkLabel(frame, text=text, font=F(12), text_color=MUTED, anchor="w").pack(
+            fill="x", padx=6, pady=6)
 
     def _spin(self, on: bool):
         if on:
@@ -483,6 +723,12 @@ class App(ctk.CTk):
         self.logbox.insert("end", msg + "\n", tag)
         self.logbox.see("end")
         self.logbox.configure(state="disabled")
+        col = {"ok": OK, "err": DANGER, "warn": WARN}.get(tag, MUTED)
+        self.log_dot.configure(text_color=col if tag else SUBTLE)
+        self.log_last.configure(text=msg if len(msg) < 130 else msg[:127] + "…",
+                                text_color=col if tag in ("err", "warn") else MUTED)
+        if tag == "err" and not self.log_open:
+            self._toggle_log()
 
     def _post(self, fn, *args):
         """Wywołaj fn(*args) w wątku okna (z dowolnego wątku)."""
@@ -514,7 +760,7 @@ class App(ctk.CTk):
             if not self.demo.get():
                 self.log(str(exc), "err")
         self.model_box.configure(values=self.models[:60] or [""])
-        self.model_count.configure(text=f"Obsługiwanych modeli w bazie: {len(self.models)}")
+        self.model_count.configure(text=f"{len(self.models)} obsługiwanych modeli")
 
     def _filter_models(self, _e=None):
         q = self.model.get().strip().upper()
@@ -598,7 +844,8 @@ class App(ctk.CTk):
         self.devices.clear()
         self.selected = None
         self._render_devices()
-        self.scan_lbl.configure(text="Szukam drukarek USB i w sieci lokalnej…", text_color=ACCENT)
+        self._update_hero(None)
+        self.scan_lbl.configure(text="Szukam w USB i w sieci lokalnej…", text_color=ACCENT)
         self.refresh_btn.configure(state="disabled")
         self._known_usb: set = set()
 
@@ -640,10 +887,11 @@ class App(ctk.CTk):
             return
         self.refresh_btn.configure(state="normal")
         n = len(self.devices)
-        self.scan_lbl.configure(
-            text=f"Znaleziono: {n}  •  USB sprawdzane automatycznie co {USB_POLL_S:.0f} s",
-            text_color=MUTED)
+        self.scan_lbl.configure(text=f"Znaleziono: {n}  ·  USB sprawdzane na bieżąco",
+                                text_color=MUTED)
         if not n:
+            self.no_dev.configure(text="Nie znaleziono drukarek Epson.\n\nPodłącz drukarkę USB "
+                                  "albo dodaj\ndrukarkę sieciową po adresie IP.")
             self.log("Nie znaleziono drukarek. Podłącz drukarkę USB albo dodaj ją po adresie IP.", "warn")
 
     def _add_device(self, dev: be.Device, gen=None):
@@ -684,6 +932,7 @@ class App(ctk.CTk):
             if self.selected == key:
                 self.selected = None
                 self._reset_backend()
+                self._update_hero(None, keep_name=dev)
             self._render_devices()
 
     def _render_devices(self):
@@ -691,14 +940,38 @@ class App(ctk.CTk):
             t.destroy()
         self.tiles.clear()
         if not self.devices:
-            self.no_dev.pack(anchor="w", padx=8, pady=8)
+            self.no_dev.pack(anchor="w", padx=12, pady=8)
             return
         self.no_dev.pack_forget()
         for key, dev in sorted(self.devices.items(), key=lambda kv: (kv[1].transport != "usb", kv[1].name)):
             tile = DeviceTile(self.dev_list, dev, self.select_device)
-            tile.pack(fill="x", pady=4, padx=4)
+            tile.pack(fill="x", pady=3, padx=4)
             tile.select(key == self.selected)
             self.tiles[key] = tile
+
+    def _update_hero(self, dev, keep_name=None):
+        if dev is None:
+            self._set_hero_icon(keep_name)
+            if keep_name:
+                self.hero_name.configure(text=keep_name.name.replace("EPSON ", "").replace(" Series", ""))
+                self.chip_conn.set("rozłączona - czekam na drukarkę", WARN)
+            else:
+                self.hero_name.configure(text="Nie wybrano drukarki")
+                self.chip_conn.set("Wybierz drukarkę z listy po lewej")
+            self.chip_model.configure(text="")
+            self.chip_status.configure(text="")
+            return
+        self._set_hero_icon(dev)
+        self.hero_name.configure(text=dev.name.replace("EPSON ", "Epson ").replace(" Series", ""))
+        self.chip_conn.set("USB" if dev.transport == "usb" else f"Wi‑Fi / LAN · {dev.ip}",
+                           ACCENT if dev.transport == "usb" else VIOLET)
+        if be.is_unverified(dev.model):
+            self.chip_model.set(f"jak {be.RELATED_MODELS[dev.model]} · niezweryfikowany", WARN)
+        elif dev.model:
+            self.chip_model.set(f"✓ {dev.model} w bazie", OK)
+        else:
+            self.chip_model.set("model spoza bazy", WARN)
+        self.chip_status.set("stan nieodczytany", SUBTLE)
 
     def select_device(self, dev: be.Device):
         if self.busy:
@@ -718,10 +991,7 @@ class App(ctk.CTk):
                          "Działa „Reset tymczasowy” i wydruki serwisowe.", "warn")
         for k, t in self.tiles.items():
             t.select(k == self.selected)
-        img = icons.printer_image(icons.kind_of(dev.name, dev.model), dev.transport,
-                                  size=128, dim=not dev.model)
-        self._big_img = ctk.CTkImage(light_image=img, dark_image=img, size=(56, 56))
-        self.big_icon.configure(image=self._big_img)
+        self._update_hero(dev)
         self._update_queue_row(dev)
 
     def _update_queue_row(self, dev):
@@ -730,7 +1000,7 @@ class App(ctk.CTk):
             self.queue_box.configure(values=queues or ["(brak drukarek Epson w Windows)"])
             if self.queue_var.get() not in queues:
                 self.queue_var.set(be.best_queue(queues, dev.model))
-            self.queue_row.pack(fill="x", padx=12, pady=(4, 0), after=self.svc_btns[0].master)
+            self.queue_row.pack(fill="x", padx=22, pady=(0, 14))
         else:
             self.queue_row.pack_forget()
 
@@ -779,26 +1049,28 @@ class App(ctk.CTk):
 
     # ============================================================= liczniki
     def _clear_results(self):
-        for v in self.info_vals.values():
-            v.configure(text="—")
-        self._empty(self.waste_box, "Brak danych - kliknij „Odczytaj stan”.")
+        self._empty(self.waste_box, "Kliknij „Odczytaj stan”, aby zobaczyć liczniki.")
         self._empty(self.ink_box, "—")
+        self.serial_lbl.configure(text="")
 
     def on_read(self):
-        self.tabs.set("  Liczniki  ")
+        self._show_page("Liczniki")
         self.run_bg("Odczyt stanu drukarki", lambda b: b.read(), self._show)
 
     def _show(self, info: be.PrinterInfo):
-        self.info_vals["Model"].configure(text=info.model or "—")
-        self.info_vals["Nr seryjny"].configure(text=info.serial or "—")
-        self.info_vals["Status"].configure(text=info.status or "—")
+        st = info.status or "odczytano"
+        self.chip_status.set(f"● {st}", OK if "gotow" in st.lower() or "ready" in st.lower()
+                             or "idle" in st.lower() else MUTED)
+        self.serial_lbl.configure(text=f"Numer seryjny:  {info.serial or '—'}")
 
         for w in self.waste_box.winfo_children():
             w.destroy()
+        row = ctk.CTkFrame(self.waste_box, fg_color="transparent")
+        row.pack(expand=True)
         for key, val in info.waste.items():
-            bar = WasteBar(self.waste_box, be.WASTE_NAMES.get(key, key))
-            bar.pack(fill="x", pady=(0, 12))
-            bar.set(val)
+            g = Gauge(row, be.WASTE_NAMES.get(key, key))
+            g.pack(side="left", padx=18, pady=4)
+            g.set(val)
         worst = max(info.waste.values(), default=0)
         if worst >= 100:
             self.log(f"Liczniki pełne ({worst:.1f} %) - drukarka jest zablokowana, wymagany reset.", "err")
@@ -813,16 +1085,18 @@ class App(ctk.CTk):
             self._empty(self.ink_box, "Drukarka nie podaje poziomu tuszu.")
             return
         row = ctk.CTkFrame(self.ink_box, fg_color="transparent")
-        row.pack(fill="x")
+        row.pack(expand=True)
         for name, level in info.inks:
             col = ctk.CTkFrame(row, fg_color="transparent")
-            col.pack(side="left", expand=True, fill="x", padx=4)
-            bar = ctk.CTkProgressBar(col, orientation="vertical", width=14, height=54,
-                                     fg_color=CARD_2,
+            col.pack(side="left", padx=8)
+            ctk.CTkLabel(col, text=f"{level}%", font=F(12, True), text_color=TEXT).pack()
+            bar = ctk.CTkProgressBar(col, orientation="vertical", width=26, height=120,
+                                     corner_radius=9, fg_color=CARD_2,
                                      progress_color=INK_COLORS.get(name.lower(), ACCENT))
             bar.set(max(0, min(level, 100)) / 100)
-            bar.pack()
-            ctk.CTkLabel(col, text=f"{name}\n{level}%", font=(FONT, 11), text_color=MUTED).pack()
+            bar.pack(pady=4)
+            ctk.CTkLabel(col, text=INK_PL.get(name.lower(), name), font=F(11),
+                         text_color=MUTED).pack()
 
     def on_reset(self):
         model = self.model.get().strip()
@@ -943,11 +1217,15 @@ class App(ctk.CTk):
         for w in self.info_list.winfo_children():
             w.destroy()
         for i, (k, v) in enumerate(rows):
-            ctk.CTkLabel(self.info_list, text=k, font=(FONT, 12), text_color=MUTED,
-                         anchor="w").grid(row=i, column=0, sticky="w", padx=(10, 16), pady=3)
-            ctk.CTkLabel(self.info_list, text=v, font=(FONT, 12, "bold"), text_color=TEXT,
-                         anchor="w", wraplength=330, justify="left").grid(
-                row=i, column=1, sticky="w", pady=3)
+            bg = CARD_2 if i % 2 == 0 else "transparent"
+            row = ctk.CTkFrame(self.info_list, fg_color=bg, corner_radius=8)
+            row.grid(row=i, column=0, columnspan=2, sticky="ew", pady=1)
+            row.grid_columnconfigure(1, weight=1)
+            ctk.CTkLabel(row, text=k, font=F(12), text_color=MUTED, anchor="w", width=280).grid(
+                row=0, column=0, sticky="w", padx=(12, 8), pady=6)
+            ctk.CTkLabel(row, text=v, font=F(12, True), text_color=TEXT, anchor="w",
+                         wraplength=420, justify="left").grid(row=0, column=1, sticky="w", pady=6)
+        self.info_list.grid_columnconfigure(0, weight=1)
         self.log(f"Odczytano {len(rows)} pozycji informacji serwisowych.", "ok")
 
     def on_report(self):
@@ -961,7 +1239,8 @@ class App(ctk.CTk):
         if not path:
             return
         with open(path, "w", encoding="utf-8") as f:
-            f.write(f"{APP_NAME} {VERSION} - raport serwisowy {datetime.now():%Y-%m-%d %H:%M}\n\n")
+            f.write(f"{APP_NAME} {VERSION} ({AUTHOR}) - raport serwisowy "
+                    f"{datetime.now():%Y-%m-%d %H:%M}\n\n")
             width = max(len(k) for k, _ in self.info_rows)
             for k, v in self.info_rows:
                 f.write(f"{k.ljust(width)} : {v}\n")
@@ -993,6 +1272,7 @@ def selftest(out_path: str) -> int:
             raise RuntimeError(f"model={m}, zgodny z XP-342={same}")
         return f"{m} -> XP-342"
     check("model pokrewny XP-24x", related)
+
     def usb():
         if be.usb_available():
             return "dostępne"
@@ -1012,6 +1292,7 @@ def selftest(out_path: str) -> int:
         app = App(demo=True, autoscan=False)
         app.update()
         RestartGuide(app, "test").update()
+        AboutDialog(app).update()
         app._quit()
         return "utworzone"
     check("okno", window)

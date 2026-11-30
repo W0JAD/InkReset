@@ -1,12 +1,12 @@
-; Instalator InkReset (Inno Setup 6) -> dist\InkReset-Setup-<wersja>.exe
+﻿; Instalator InkReset (Inno Setup 6) -> dist\InkReset-Setup-<wersja>.exe
 ; Kompilacja: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\InkReset.iss
 ; Najpierw zbuduj program: pyinstaller InkReset.spec  (powstaje dist\InkReset\)
 
 #define AppName "InkReset"
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "2.0.0"
 #endif
-#define AppPublisher "InkReset"
+#define AppPublisher "AWNEX Group"
 #define AppExe "InkReset.exe"
 
 [Setup]
@@ -17,6 +17,8 @@ AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription={#AppName} - instalator
+VersionInfoCompany={#AppPublisher}
+AppCopyright=© 2026 {#AppPublisher}
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes

@@ -1,5 +1,7 @@
 # InkReset
 
+**Autor: AWNEX Group**
+
 Prosty program dla Windows do resetowania liczników zużytego tuszu (waste ink counter) w drukarkach Epson. Działa podobnie jak WICReset, ale bez płatnych kluczy.
 
 ![Liczniki](docs/liczniki.png)

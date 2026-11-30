@@ -1,4 +1,5 @@
 ﻿InkReset - serwis i reset liczników tuszu drukarek Epson
+Autor: AWNEX Group
 
 Program pozwala:
  • automatycznie wykryć drukarki Epson podłączone przez USB i w sieci,
