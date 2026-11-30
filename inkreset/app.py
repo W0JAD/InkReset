@@ -822,8 +822,51 @@ class App(ctk.CTk):
         self.log(f"Raport zapisany: {path}", "ok")
 
 
+def selftest(out_path: str) -> int:
+    """Sprawdza zbudowany program (używane w GitHub Actions): moduły, baza modeli, okno."""
+    lines, ok = [], True
+
+    def check(name, fn):
+        nonlocal ok
+        try:
+            lines.append(f"OK   {name}: {fn()}")
+        except Exception as exc:
+            ok = False
+            lines.append(f"FAIL {name}: {exc!r}")
+
+    check("baza modeli", lambda: f"{len(be.known_models())} modeli")
+    check("dopasowanie modelu", lambda: be.match_model("EPSON L3150 Series"))
+    def usb():
+        if be.usb_available():
+            return "dostępne"
+        if sys.platform == "win32":
+            raise RuntimeError("biblioteka USB niedostępna")
+        return "BRAK (nie Windows)"
+    check("USB", usb)
+    check("wyszukiwanie w sieci", lambda: __import__("find_printers").PrinterScanner.__name__)
+    check("ESC/P2", lambda: len(__import__("epson_escp2.epson_encode", fromlist=["x"])
+                                .EpsonEscp2().check_nozzles()))
+    check("LPR", lambda: __import__("pyprintlpr").LprClient.__name__)
+    if sys.platform == "win32":
+        check("kolejki Windows", lambda: be.windows_print_queues())
+    check("ikony", lambda: icons.printer_image("tank", "usb", 48).size)
+
+    def window():
+        app = App(demo=True, autoscan=False)
+        app.update()
+        app._quit()
+        return "utworzone"
+    check("okno", window)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return 0 if ok else 1
+
+
 def main():
     logging.basicConfig(level=logging.WARNING)
+    if "--selftest" in sys.argv:
+        i = sys.argv.index("--selftest")
+        sys.exit(selftest(sys.argv[i + 1] if len(sys.argv) > i + 1 else "selftest.txt"))
     app = App(demo="--demo" in sys.argv)
     app.mainloop()
 

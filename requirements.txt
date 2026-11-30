@@ -1,4 +1,4 @@
-customtkinter>=5.2.2
+customtkinter>=6.0,<7
 pillow>=10
 pyyaml
 pysnmp>=7.1.20

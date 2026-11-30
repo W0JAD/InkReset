@@ -1,7 +1,10 @@
 name: Build InkReset
 on:
   push:
+    branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
@@ -11,20 +14,58 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+
       - name: Program (folder) + instalator
         run: |
           pyinstaller --noconfirm --clean InkReset.spec
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\InkReset.iss
+
       - name: Wersja przenośna (jeden plik)
         env:
           INKRESET_ONEFILE: "1"
-        run: pyinstaller --noconfirm --clean --distpath dist\portable InkReset.spec
+        run: |
+          pyinstaller --noconfirm --clean --distpath dist\portable InkReset.spec
+          Rename-Item dist\portable\InkReset.exe InkReset-portable.exe
+
+      - name: Autotest zbudowanego programu
+        run: |
+          $out = "$env:RUNNER_TEMP\selftest.txt"
+          $p = Start-Process dist\InkReset\InkReset.exe -ArgumentList "--selftest", $out -Wait -PassThru
+          Get-Content $out
+          if ($p.ExitCode -ne 0) { throw "Autotest nie przeszedł (kod $($p.ExitCode))" }
+
+      - name: Test instalacji i odinstalowania
+        run: |
+          $setup = Get-ChildItem dist\InkReset-Setup-*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=C:\InkResetTest" -Wait
+          if (-not (Test-Path C:\InkResetTest\InkReset.exe)) { throw "Instalacja nie utworzyła InkReset.exe" }
+          $out = "$env:RUNNER_TEMP\selftest2.txt"
+          $p = Start-Process C:\InkResetTest\InkReset.exe -ArgumentList "--selftest", $out -Wait -PassThru
+          Get-Content $out
+          if ($p.ExitCode -ne 0) { throw "Zainstalowany program nie przeszedł autotestu" }
+          Start-Process C:\InkResetTest\unins000.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 3
+          if (Test-Path C:\InkResetTest\InkReset.exe) { throw "Deinstalacja nie usunęła programu" }
+          "Instalacja i deinstalacja OK"
+
       - uses: actions/upload-artifact@v4
         with:
           name: InkReset-Setup
           path: dist/InkReset-Setup-*.exe
-      - uses: actions/upload-artifact@v4
+
+      - name: Publikacja w Releases
+        uses: softprops/action-gh-release@v2
         with:
-          name: InkReset-portable
-          path: dist/portable/InkReset.exe
+          tag_name: v1.1.0
+          name: InkReset 1.1.0
+          make_latest: true
+          body: |
+            **InkReset-Setup-1.1.0.exe** – instalator (zalecany).
+            **InkReset-portable.exe** – wersja przenośna, bez instalacji.
+
+            Przy pierwszym uruchomieniu Windows może pokazać „System Windows ochronił ten komputer” –
+            kliknij „Więcej informacji” → „Uruchom mimo to” (program nie ma płatnego podpisu cyfrowego).
+          files: |
+            dist/InkReset-Setup-*.exe
+            dist/portable/InkReset-portable.exe
